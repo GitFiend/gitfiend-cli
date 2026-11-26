@@ -1,0 +1,106 @@
+// Parsing the bytes a terminal sends.
+
+fn events(text: String, flush: bool): Vec[Event] {
+  var out: Vec[Event] = []
+  parse_all(text as Vec[u8], mut out, flush)
+  return out
+}
+
+fn only(text: String): Event {
+  let es = events(text, true)
+  assert_eq(es.len, 1)
+  return es[0]
+}
+
+fn mods(k: Key, ctrl: bool, alt: bool, shift: bool): Event {
+  return Event.Key(KeyEvent { key: k, ctrl: ctrl, alt: alt, shift: shift })
+}
+
+@test fn plain_keys() {
+  assert(only("a") == key(Key.Char('a')))
+  assert(only("\r") == key(Key.Enter))
+  assert(only("\t") == key(Key.Tab))
+  assert(only("\x7f") == key(Key.Backspace))
+}
+
+@test fn control_keys() {
+  assert(only("\x03") == mods(Key.Char('c'), true, false, false))
+  assert(only("\x00") == mods(Key.Char(' '), true, false, false))
+}
+
+@test fn utf8_characters() {
+  assert(only("é") == key(Key.Char(0xE9)))
+  assert(only("日") == key(Key.Char(0x65E5)))
+}
+
+@test fn several_in_one_read() {
+  let es = events("ab\x1b[A", false)
+  assert_eq(es.len, 3)
+  assert(es[2] == key(Key.Up))
+}
+
+@test fn arrows_with_modifiers() {
+  assert(only("\x1b[1;5A") == mods(Key.Up, true, false, false))
+  assert(only("\x1b[1;3D") == mods(Key.Left, false, true, false))
+  assert(only("\x1b[1;2C") == mods(Key.Right, false, false, true))
+  assert(only("\x1bOB") == key(Key.Down))
+}
+
+@test fn tilde_keys() {
+  assert(only("\x1b[3~") == key(Key.Delete))
+  assert(only("\x1b[5~") == key(Key.PageUp))
+  assert(only("\x1b[6;5~") == mods(Key.PageDown, true, false, false))
+  assert(only("\x1b[15~") == key(Key.F(5)))
+  assert(only("\x1b[Z") == key(Key.BackTab))
+}
+
+@test fn alt_keys() {
+  assert(only("\x1bx") == mods(Key.Char('x'), false, true, false))
+}
+
+@test fn lone_escape_waits_until_flushed() {
+  assert_eq(events("\x1b", false).len, 0)
+  assert(only("\x1b") == key(Key.Esc))
+}
+
+@test fn partial_sequence_waits() {
+  var out: Vec[Event] = []
+  let used = parse_all("x\x1b[1;5" as Vec[u8], mut out, false)
+  assert_eq(out.len, 1)
+  assert_eq(used, 1)
+}
+
+@test fn mouse_reports() {
+  let press = only("\x1b[<0;10;5M")
+  let Event.Mouse(m) = press else {
+    assert(false)
+    return
+  }
+  assert(m.kind == MouseKind.Press(0))
+  assert_eq(m.x, 9)
+  assert_eq(m.y, 4)
+  let Event.Mouse(w) = only("\x1b[<65;1;1M") else {
+    assert(false)
+    return
+  }
+  assert(w.kind == MouseKind.ScrollDown)
+  let Event.Mouse(r) = only("\x1b[<2;3;3m") else {
+    assert(false)
+    return
+  }
+  assert(r.kind == MouseKind.Release(2))
+}
+
+@test fn bracketed_paste() {
+  assert(only("\x1b[200~hello\nworld\x1b[201~") == Event.Paste("hello\nworld"))
+}
+
+@test fn paste_waits_for_its_end() {
+  assert_eq(events("\x1b[200~hel", false).len, 0)
+}
+
+@test fn unknown_sequences_are_skipped() {
+  let es = events("\x1b[99xq", true)
+  assert_eq(es.len, 1)
+  assert(es[0] == key(Key.Char('q')))
+}

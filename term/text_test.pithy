@@ -1,0 +1,52 @@
+// UTF-8 and the columns characters take.
+
+fn bytes(list: Vec[u8]): Vec[u8] {
+  return list
+}
+
+@test fn decodes() {
+  let b = "aé日😀" as Vec[u8]
+  let d1 = decode(b, 0)
+  assert_eq(d1.cp, 'a')
+  let d2 = decode(b, 1)
+  assert_eq(d2.cp, 0xE9)
+  assert_eq(d2.len, 2)
+  let d3 = decode(b, 3)
+  assert_eq(d3.cp, 0x65E5)
+  assert_eq(d3.len, 3)
+  let d4 = decode(b, 6)
+  assert_eq(d4.cp, 0x1F600)
+  assert_eq(d4.len, 4)
+}
+
+@test fn bad_bytes_decode_one_at_a_time() {
+  let d = decode(bytes([0xFF, 'a']), 0)
+  assert_eq(d.cp, REPLACEMENT)
+  assert_eq(d.len, 1)
+  // An overlong encoding of `/`.
+  assert_eq(decode(bytes([0xC0, 0xAF]), 0).cp, REPLACEMENT)
+}
+
+@test fn a_cut_character_is_incomplete() {
+  assert_eq(decode(bytes([0xE6, 0x97]), 0).len, 0)
+}
+
+@test fn encodes_what_it_decodes() {
+  for cp of [0x41 as u32, 0xE9, 0x65E5, 0x1F600] {
+    var b: Vec[u8] = []
+    encode(mut b, cp)
+    assert_eq(decode(b, 0).cp, cp)
+  }
+}
+
+@test fn lossy_replaces_bad_bytes() {
+  assert_eq(lossy(bytes(['h', 0xFF, 'i'])), "h" + char_str(REPLACEMENT) + "i")
+}
+
+@test fn widths() {
+  assert_eq(width('a'), 1)
+  assert_eq(width(0x65E5), 2)       // 日
+  assert_eq(width(0x2728), 2)       // ✨, which a hand-written table missed
+  assert_eq(width(0x301), 0)        // a combining acute accent
+  assert_eq(text_width("ab日✨"), 6)
+}

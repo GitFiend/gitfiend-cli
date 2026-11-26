@@ -81,6 +81,7 @@ One module, with packages:
 
 1. [x] `pithy.mod` and the package skeleton. Packages are added as they get code; `term` and `demo` exist so far.
 2. [x] `term` and a demo: raw mode, resize, key echo, a scrolling list. Tests the C glue and the event loop.
+   - [x] A test runner in Pithy (`pithy test`, `@test`, `assert`, `assert_eq`), and tests for `term`: `pithy test term`.
 3. [ ] Process spawning and `from_utf8` in Pithy's std; a streaming `git log` list with a commit graph in box-drawing characters, ported from gitfiend3.
 4. [ ] Commit diff view with the Stage A highlighter.
 5. [ ] Status view: stage and unstage files and hunks; commit through `$EDITOR`.
