@@ -30,6 +30,7 @@ struct App {
   graph: graph.Graph
   rows: Map[String, i64]
   job: Option[git.LogJob]
+  view: CommitView
   // An error to show in place of the status line.
   error: String
   selected: i64
@@ -45,6 +46,7 @@ pub fn run(repo: String): i32 {
     graph: graph.layout([], []),
     rows: [],
     job: Option.None,
+    view: closed_view(),
     error: "",
     selected: 0,
     top: 0,
@@ -65,7 +67,11 @@ pub fn run(repo: String): i32 {
     }
   }
   while app.running {
-    draw(mut t.frame, mut app)
+    if app.view.open {
+      draw_view(mut t.frame, app.view)
+    } else {
+      draw(mut t.frame, mut app)
+    }
     t.present()
     let Option.Some(e) = t.wait(watched(app), -1) else { continue }
     handle(mut app, e, t.frame.height - 2)
@@ -75,13 +81,35 @@ pub fn run(repo: String): i32 {
 }
 
 fn watched(app: App): Vec[i32] {
-  return match app.job {
-    Option.Some(j) => j.fds()
-    Option.None => []
+  var fds = view_fds(app.view)
+  match app.job {
+    Option.Some(j) => {
+      for fd of j.fds() {
+        fds.push(fd)
+      }
+    }
+    Option.None => {}
   }
+  return fds
 }
 
 fn handle(mut app: App, e: Event, page: i64) {
+  if app.view.open {
+    match e {
+      Event.Ready(_) => {
+        load_more(mut app)
+        view_load(mut app.view)
+      }
+      Event.Key(k) => {
+        if !view_key(mut app.view, k, page) {
+          app.view = closed_view()
+        }
+      }
+      Event.Mouse(m) => view_mouse(mut app.view, m.kind, m.x, m.y, list_width(app_width()), page)
+      _ => {}
+    }
+    return
+  }
   match e {
     Event.Ready(_) => load_more(mut app)
     Event.Key(k) => key(mut app, k, page)
@@ -154,6 +182,11 @@ fn key(mut app: App, k: KeyEvent, page: i64) {
     Key.PageUp => move(mut app, -page)
     Key.Char('g') | Key.Home => move(mut app, -app.commits.len)
     Key.Char('G') | Key.End => move(mut app, app.commits.len)
+    Key.Enter | Key.Char('l') | Key.Right => {
+      if app.selected < app.commits.len {
+        app.view = open_view(app.repo, app.commits[app.selected])
+      }
+    }
     _ => {}
   }
 }
@@ -227,7 +260,7 @@ fn draw(mut b: term.Buffer, mut app: App) {
   if app.error.len > 0 {
     b.put(1, h - 1, w, app.error, with_bg(fg(ERROR), BAR))
   } else {
-    b.put(1, h - 1, w, "j/k move · g/G top/bottom · q quit", with_bg(fg(DIM), BAR))
+    b.put(1, h - 1, w, "j/k move · enter open · g/G top/bottom · q quit", with_bg(fg(DIM), BAR))
   }
 }
 
@@ -313,4 +346,9 @@ pub fn ago_from(t: i64, now: i64): String {
     return (s / (86400 * 30)).str() + "mo"
   }
   return (s / (86400 * 365)).str() + "y"
+}
+
+// The width of the terminal, for mouse events, which come without it.
+fn app_width(): i64 {
+  return term.size().width
 }

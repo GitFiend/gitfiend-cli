@@ -1,0 +1,228 @@
+// Loading a commit's message and changes with `git show`, and parsing the
+// unified diff it writes.
+
+import "os"
+import "string"
+
+pub enum LineKind {
+  // A hunk's `@@ -1,4 +1,5 @@` line, with the old and new start lines.
+  Hunk
+  Context
+  Added
+  Removed
+  // `\ No newline at end of file`, after the line it is about.
+  NoNewline
+}
+
+// One line of a diff. `text` is without the leading ` `, `+` or `-`. Line
+// numbers are 0 where the line has none, such as the old number of an
+// added line.
+pub struct DiffLine {
+  pub kind: LineKind
+  pub text: String
+  pub old_no: i64
+  pub new_no: i64
+}
+
+pub enum FileStatus {
+  Added
+  Deleted
+  Modified
+  Renamed
+  Copied
+}
+
+pub struct FileDiff {
+  pub old_path: String
+  pub new_path: String
+  pub status: FileStatus
+  pub binary: bool
+  pub lines: Vec[DiffLine]
+  pub added: i64
+  pub removed: i64
+}
+
+// The path to show: the new one, unless the file was deleted.
+pub fn path(f: FileDiff): String {
+  return if f.status == FileStatus.Deleted { f.old_path } else { f.new_path }
+}
+
+// A commit's full message and its changes.
+pub struct CommitDiff {
+  pub message: String
+  pub files: Vec[FileDiff]
+}
+
+// Starts loading a commit. A merge is shown against its first parent, as
+// what it brought into the branch.
+pub fn start_show(repo: String, id: String): Result[Job, os.Error] {
+  return start(repo, ["show", "--format=%B%x00", "--patch", "-M", "--diff-merges=first-parent", id])
+}
+
+// What `start_show`'s job wrote: the message, a zero byte, then the diff.
+pub fn parse_show(out: Vec[u8]): CommitDiff {
+  var split = out.len
+  for i of 0..out.len {
+    if out[i] == 0 {
+      split = i
+      break
+    }
+  }
+  let message = string.from_utf8_lossy(out.slice(0, split)).trim()
+  let rest = if split < out.len { out.slice(split + 1, out.len) } else { [] }
+  return CommitDiff { message: message, files: parse_diff(string.from_utf8_lossy(rest)) }
+}
+
+// The files of a unified diff, as `git diff` and `git show` write it.
+pub fn parse_diff(text: String): Vec[FileDiff] {
+  var files: Vec[FileDiff] = []
+  var in_hunk = false
+  var old_no: i64 = 0
+  var new_no: i64 = 0
+  for line of text.split("\n") {
+    if line.starts_with("diff --git ") {
+      let p = diff_git_path(line.slice(11, line.len))
+      files.push(
+        FileDiff {
+          old_path: p,
+          new_path: p,
+          status: FileStatus.Modified,
+          binary: false,
+          lines: [],
+          added: 0,
+          removed: 0,
+        },
+      )
+      in_hunk = false
+      continue
+    }
+    if files.len == 0 {
+      continue
+    }
+    let last = files.len - 1
+    if line.starts_with("@@ ") {
+      let nums = hunk_starts(line)
+      old_no = nums[0]
+      new_no = nums[1]
+      files[last].lines.push(DiffLine { kind: LineKind.Hunk, text: line, old_no: old_no, new_no: new_no })
+      in_hunk = true
+      continue
+    }
+    if !in_hunk {
+      header_line(mut files[last], line)
+      continue
+    }
+    if line.len == 0 {
+      continue
+    }
+    let rest = line.slice(1, line.len)
+    match line[0] {
+      ' ' => {
+        files[last].lines.push(DiffLine { kind: LineKind.Context, text: rest, old_no: old_no, new_no: new_no })
+        old_no += 1
+        new_no += 1
+      }
+      '+' => {
+        files[last].lines.push(DiffLine { kind: LineKind.Added, text: rest, old_no: 0, new_no: new_no })
+        files[last].added += 1
+        new_no += 1
+      }
+      '-' => {
+        files[last].lines.push(DiffLine { kind: LineKind.Removed, text: rest, old_no: old_no, new_no: 0 })
+        files[last].removed += 1
+        old_no += 1
+      }
+      '\\' => files[last].lines.push(DiffLine { kind: LineKind.NoNewline, text: line, old_no: 0, new_no: 0 })
+      _ => {}
+    }
+  }
+  return files
+}
+
+// A line between `diff --git` and the first hunk.
+fn header_line(mut f: FileDiff, line: String) {
+  if line.starts_with("new file mode") {
+    f.status = FileStatus.Added
+  } else if line.starts_with("deleted file mode") {
+    f.status = FileStatus.Deleted
+  } else if line.starts_with("rename from ") {
+    f.status = FileStatus.Renamed
+    f.old_path = unquote(line.slice(12, line.len))
+  } else if line.starts_with("rename to ") {
+    f.new_path = unquote(line.slice(10, line.len))
+  } else if line.starts_with("copy from ") {
+    f.status = FileStatus.Copied
+    f.old_path = unquote(line.slice(10, line.len))
+  } else if line.starts_with("copy to ") {
+    f.new_path = unquote(line.slice(8, line.len))
+  } else if line.starts_with("Binary files ") {
+    f.binary = true
+  } else if line.starts_with("--- a/") {
+    f.old_path = unquote(line.slice(6, line.len))
+  } else if line.starts_with("+++ b/") {
+    f.new_path = unquote(line.slice(6, line.len))
+  }
+}
+
+// The path in `a/<path> b/<path>`. The two halves are the same unless the
+// file was renamed, and then the `rename` lines give both paths.
+fn diff_git_path(rest: String): String {
+  let n = rest.len
+  if n % 2 == 1 {
+    let half = (n - 1) / 2
+    let a = rest.slice(0, half)
+    let b = rest.slice(half + 1, n)
+    if a.starts_with("a/") && b.starts_with("b/") && a.slice(2, a.len) == b.slice(2, b.len) {
+      return a.slice(2, a.len)
+    }
+  }
+  let Option.Some(i) = rest.find(" b/") else { return unquote(rest) }
+  return unquote(rest.slice(i + 3, n))
+}
+
+// The old and new start lines of `@@ -a,b +c,d @@`.
+fn hunk_starts(line: String): Vec[i64] {
+  var out: Vec[i64] = [0, 0]
+  for word of line.words() {
+    if word.starts_with("-") || word.starts_with("+") {
+      let num = word.slice(1, word.len).split(",")[0]
+      let Option.Some(n) = num.parse_int() else { continue }
+      out[if word.starts_with("-") { 0 } else { 1 }] = n
+    }
+  }
+  return out
+}
+
+// A path as git writes it: in double quotes with C escapes when it holds
+// unusual characters, and as it is otherwise.
+pub fn unquote(s: String): String {
+  if s.len < 2 || s[0] != '"' || s[s.len - 1] != '"' {
+    return s
+  }
+  var out: Vec[u8] = []
+  var i: i64 = 1
+  while i < s.len - 1 {
+    let c = s[i]
+    if c != '\\' || i + 1 >= s.len - 1 {
+      out.push(c)
+      i += 1
+      continue
+    }
+    let e = s[i + 1]
+    if e >= '0' && e <= '7' && i + 3 < s.len {
+      out.push((e - '0') * 64 + (s[i + 2] - '0') * 8 + (s[i + 3] - '0'))
+      i += 4
+      continue
+    }
+    out.push(
+      match e {
+        'n' => '\n'
+        't' => '\t'
+        'r' => '\r'
+        _ => e
+      },
+    )
+    i += 2
+  }
+  return string.from_utf8_lossy(out)
+}

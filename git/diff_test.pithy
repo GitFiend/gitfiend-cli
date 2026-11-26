@@ -1,0 +1,135 @@
+// Parsing unified diffs.
+
+fn lines(parts: Vec[String]): String {
+  return parts.join("\n") + "\n"
+}
+
+@test fn a_modified_file() {
+  let text = lines([
+    "diff --git a/src/main.rs b/src/main.rs",
+    "index 1111111..2222222 100644",
+    "--- a/src/main.rs",
+    "+++ b/src/main.rs",
+    "@@ -10,3 +10,4 @@ fn main() {",
+    " let a = 1;",
+    "-let b = 2;",
+    "+let b = 3;",
+    "+let c = 4;",
+    " }",
+  ])
+  let files = parse_diff(text)
+  assert_eq(files.len, 1)
+  let f = files[0]
+  assert_eq(f.path(), "src/main.rs")
+  assert(f.status == FileStatus.Modified)
+  assert_eq(f.added, 2)
+  assert_eq(f.removed, 1)
+  assert_eq(f.lines.len, 6)
+  assert(f.lines[0].kind == LineKind.Hunk)
+  assert(f.lines[1] == DiffLine { kind: LineKind.Context, text: "let a = 1;", old_no: 10, new_no: 10 })
+  assert(f.lines[2] == DiffLine { kind: LineKind.Removed, text: "let b = 2;", old_no: 11, new_no: 0 })
+  assert(f.lines[3] == DiffLine { kind: LineKind.Added, text: "let b = 3;", old_no: 0, new_no: 11 })
+  assert(f.lines[5] == DiffLine { kind: LineKind.Context, text: "}", old_no: 12, new_no: 13 })
+}
+
+@test fn added_deleted_and_binary_files() {
+  let text = lines([
+    "diff --git a/new.txt b/new.txt",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/new.txt",
+    "@@ -0,0 +1 @@",
+    "+hello",
+    "diff --git a/old.txt b/old.txt",
+    "deleted file mode 100644",
+    "--- a/old.txt",
+    "+++ /dev/null",
+    "@@ -1 +0,0 @@",
+    "-bye",
+    "\\ No newline at end of file",
+    "diff --git a/logo.png b/logo.png",
+    "new file mode 100644",
+    "Binary files /dev/null and b/logo.png differ",
+  ])
+  let files = parse_diff(text)
+  assert_eq(files.len, 3)
+  assert(files[0].status == FileStatus.Added)
+  assert_eq(files[0].lines[1].new_no, 1)
+  assert(files[1].status == FileStatus.Deleted)
+  assert_eq(files[1].path(), "old.txt")
+  assert(files[1].lines[2].kind == LineKind.NoNewline)
+  assert(files[2].binary)
+  assert_eq(files[2].lines.len, 0)
+}
+
+@test fn a_rename() {
+  let text = lines([
+    "diff --git a/a b.txt b/c.txt",
+    "similarity index 90%",
+    "rename from a b.txt",
+    "rename to c.txt",
+  ])
+  let f = parse_diff(text)[0]
+  assert(f.status == FileStatus.Renamed)
+  assert_eq(f.old_path, "a b.txt")
+  assert_eq(f.new_path, "c.txt")
+}
+
+@test fn paths_with_spaces() {
+  let f = parse_diff(lines(["diff --git a/my file.txt b/my file.txt", "--- a/my file.txt", "+++ b/my file.txt"]))[0]
+  assert_eq(f.path(), "my file.txt")
+}
+
+@test fn a_removed_line_that_looks_like_a_header() {
+  let text = lines([
+    "diff --git a/x b/x",
+    "--- a/x",
+    "+++ b/x",
+    "@@ -1,2 +1 @@",
+    "--- not a header",
+    " kept",
+  ])
+  let f = parse_diff(text)[0]
+  assert_eq(f.removed, 1)
+  assert_eq(f.lines[1].text, "-- not a header")
+  assert_eq(f.path(), "x")
+}
+
+@test fn quoted_paths() {
+  assert_eq(unquote("\"tab\\there\""), "tab\there")
+  assert_eq(unquote("\"caf\\303\\251\""), "café")
+  assert_eq(unquote("plain"), "plain")
+}
+
+@test fn show_splits_message_and_diff() {
+  var out = "Subject\n\nBody line\n" as Vec[u8]
+  out.push(0)
+  for b of lines(["", "diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ -1 +1 @@", "-a", "+b"]) {
+    out.push(b)
+  }
+  let d = parse_show(out)
+  assert_eq(d.message, "Subject\n\nBody line")
+  assert_eq(d.files.len, 1)
+  assert_eq(d.files[0].added, 1)
+}
+
+// The first commit of this repository, which added the plan.
+@test fn shows_a_real_commit() {
+  let out = match run(".", ["log", "--format=%H", "--reverse"]) {
+    Result.Ok(o) => o
+    Result.Err(e) => {
+      print(e)
+      assert(false)
+      return
+    }
+  }
+  let first = (out as String).split("\n")[0]
+  let Result.Ok(shown) = run(".", ["show", "--format=%B%x00", "--patch", "-M", first]) else {
+    assert(false)
+    return
+  }
+  let d = parse_show(shown)
+  assert(d.message.starts_with("Add the plan"))
+  assert(d.files.len >= 2)
+  assert_eq(d.files[0].path(), "README.md")
+}

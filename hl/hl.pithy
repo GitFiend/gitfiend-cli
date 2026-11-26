@@ -1,0 +1,433 @@
+// Syntax highlighting, one line at a time: keywords, types, function calls,
+// strings, comments and numbers, from a table of languages picked by file
+// extension. It looks at tokens only, which is most of the value in a diff
+// and works on the fragments of a file that a diff shows.
+
+pub enum Kind {
+  Keyword
+  Type
+  Function
+  String
+  Comment
+  Number
+}
+
+// The kind of the bytes from `start` up to `end`. Text between spans is
+// plain.
+pub struct Span {
+  pub start: i64
+  pub end: i64
+  pub kind: Kind
+}
+
+// What a line leaves open for the next one.
+pub enum State {
+  Normal
+  InComment
+  InString(u8)
+}
+
+pub struct Lang {
+  pub name: String
+  keywords: Map[String, bool]
+  line_comments: Vec[String]
+  block_open: String
+  block_close: String
+  // The bytes that start a string, and those whose strings may go on to the
+  // next line.
+  quotes: Vec[u8]
+  multiline: Vec[u8]
+  // `'` starts a character such as `'a'` and is otherwise a lifetime, as in
+  // Rust.
+  char_quote: bool
+  // A name that starts with a capital letter is a type.
+  caps_types: bool
+}
+
+struct Spec {
+  name: String
+  exts: String
+  keywords: String
+  line_comments: String
+  block: String
+  quotes: String
+  multiline: String
+  char_quote: bool
+  caps_types: bool
+}
+
+const C_LIKE = "auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false NULL class namespace template typename public private protected virtual new delete this nullptr include define ifdef ifndef endif pragma using"
+
+fn specs(): Vec[Spec] {
+  return [
+    Spec {
+      name: "Rust",
+      exts: "rs",
+      keywords: "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while",
+      line_comments: "//",
+      block: "/* */",
+      quotes: "\"",
+      multiline: "\"",
+      char_quote: true,
+      caps_types: true,
+    },
+    Spec {
+      name: "Pithy",
+      exts: "pithy",
+      keywords: "fn let var const struct enum trait pub import match if else while for of return break continue true false mut unsafe extern check link escaping try as",
+      line_comments: "//",
+      block: "",
+      quotes: "\"",
+      multiline: "",
+      char_quote: true,
+      caps_types: true,
+    },
+    Spec {
+      name: "C",
+      exts: "c h cc cpp cxx hpp hh m mm",
+      keywords: C_LIKE,
+      line_comments: "//",
+      block: "/* */",
+      quotes: "\"'",
+      multiline: "",
+      char_quote: false,
+      caps_types: false,
+    },
+    Spec {
+      name: "Go",
+      exts: "go",
+      keywords: "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil",
+      line_comments: "//",
+      block: "/* */",
+      quotes: "\"'`",
+      multiline: "`",
+      char_quote: false,
+      caps_types: true,
+    },
+    Spec {
+      name: "JavaScript",
+      exts: "js jsx mjs cjs ts tsx mts cts",
+      keywords: "async await break case catch class const continue debugger default delete do else export extends false finally for from function if import in instanceof let new null return super switch this throw true try typeof undefined var void while yield interface type enum implements private public protected readonly as of",
+      line_comments: "//",
+      block: "/* */",
+      quotes: "\"'`",
+      multiline: "`",
+      char_quote: false,
+      caps_types: true,
+    },
+    Spec {
+      name: "Python",
+      exts: "py pyi",
+      keywords: "and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield self",
+      line_comments: "#",
+      block: "",
+      quotes: "\"'",
+      multiline: "",
+      char_quote: false,
+      caps_types: true,
+    },
+    Spec {
+      name: "Java",
+      exts: "java kt kts swift cs scala dart",
+      keywords: "abstract class interface public private protected internal static final void new return if else for while do switch case when break continue try catch finally throw throws import package extends implements this super null true false fun val var func let struct enum override open data object guard in is as nil self",
+      line_comments: "//",
+      block: "/* */",
+      quotes: "\"'",
+      multiline: "",
+      char_quote: false,
+      caps_types: true,
+    },
+    Spec {
+      name: "Shell",
+      exts: "sh bash zsh fish",
+      keywords: "if then else elif fi for while until do done case esac in function return local export set unset",
+      line_comments: "#",
+      block: "",
+      quotes: "\"'",
+      multiline: "\"'",
+      char_quote: false,
+      caps_types: false,
+    },
+    Spec {
+      name: "Ruby",
+      exts: "rb rake",
+      keywords: "def end if else elsif unless while until class module return do yield nil true false self require begin rescue ensure then case when",
+      line_comments: "#",
+      block: "",
+      quotes: "\"'",
+      multiline: "",
+      char_quote: false,
+      caps_types: true,
+    },
+    Spec {
+      name: "Lua",
+      exts: "lua",
+      keywords: "and break do else elseif end false for function goto if in local nil not or repeat return then true until while",
+      line_comments: "--",
+      block: "",
+      quotes: "\"'",
+      multiline: "",
+      char_quote: false,
+      caps_types: false,
+    },
+    Spec {
+      name: "Config",
+      exts: "toml yaml yml json jsonc ini cfg conf mod",
+      keywords: "true false null yes no on off",
+      line_comments: "#",
+      block: "",
+      quotes: "\"'",
+      multiline: "",
+      char_quote: false,
+      caps_types: false,
+    },
+    Spec {
+      name: "CSS",
+      exts: "css scss less",
+      keywords: "important",
+      line_comments: "",
+      block: "/* */",
+      quotes: "\"'",
+      multiline: "",
+      char_quote: false,
+      caps_types: false,
+    },
+  ]
+}
+
+// The language of a file, from its extension, or `None` for one this does
+// not know, which is shown plain.
+pub fn for_path(path: String): Option[Lang] {
+  let dirs = path.split("/")
+  let parts = dirs[dirs.len - 1].split(".")
+  if parts.len < 2 {
+    return Option.None
+  }
+  let ext = parts[parts.len - 1]
+  for s of specs() {
+    if s.exts.words().contains(ext) {
+      return Option.Some(lang(s))
+    }
+  }
+  return Option.None
+}
+
+fn lang(s: Spec): Lang {
+  var keywords: Map[String, bool] = []
+  for k of s.keywords.words() {
+    keywords[k] = true
+  }
+  let block = s.block.words()
+  return Lang {
+    name: s.name,
+    keywords: keywords,
+    line_comments: s.line_comments.words(),
+    block_open: if block.len == 2 { block[0] } else { "" },
+    block_close: if block.len == 2 { block[1] } else { "" },
+    quotes: s.quotes as Vec[u8],
+    multiline: s.multiline as Vec[u8],
+    char_quote: s.char_quote,
+    caps_types: s.caps_types,
+  }
+}
+
+// The spans of one line, given the state the line before left, which it
+// updates for the line after.
+pub fn line(l: Lang, text: String, mut state: State): Vec[Span] {
+  let b = text as Vec[u8]
+  var spans: Vec[Span] = []
+  var i: i64 = 0
+  let before = state
+  match before {
+    State.InComment => {
+      let end = block_end(l, b, 0)
+      spans.push(Span { start: 0, end: end, kind: Kind.Comment })
+      if end < b.len || ends_with_at(b, end, l.block_close) {
+        state = State.Normal
+      }
+      i = end
+    }
+    State.InString(q) => {
+      let end = string_end(b, 0, q)
+      spans.push(Span { start: 0, end: end, kind: Kind.String })
+      if end > 0 && b[end - 1] == q && !escaped(b, end - 1) {
+        state = State.Normal
+      }
+      i = end
+    }
+    State.Normal => {}
+  }
+  if state != State.Normal {
+    return spans
+  }
+  while i < b.len {
+    let c = b[i]
+    // Comments.
+    var comment = false
+    for p of l.line_comments {
+      if at(b, i, p) {
+        comment = true
+      }
+    }
+    if comment {
+      spans.push(Span { start: i, end: b.len, kind: Kind.Comment })
+      break
+    }
+    if l.block_open.len > 0 && at(b, i, l.block_open) {
+      let end = block_end(l, b, i + l.block_open.len)
+      spans.push(Span { start: i, end: end, kind: Kind.Comment })
+      if !ends_with_at(b, end, l.block_close) {
+        state = State.InComment
+        break
+      }
+      i = end
+      continue
+    }
+    // Strings and characters.
+    if l.char_quote && c == '\'' {
+      let end = char_end(b, i)
+      if end > i {
+        spans.push(Span { start: i, end: end, kind: Kind.String })
+        i = end
+      } else {
+        i += 1
+      }
+      continue
+    }
+    if l.quotes.contains(c) {
+      let end = string_end(b, i + 1, c)
+      spans.push(Span { start: i, end: end, kind: Kind.String })
+      let closed = end - 1 > i && b[end - 1] == c && !escaped(b, end - 1)
+      if !closed && l.multiline.contains(c) {
+        state = State.InString(c)
+        break
+      }
+      i = end
+      continue
+    }
+    // Numbers, and names.
+    if is_digit(c) {
+      var j = i + 1
+      while j < b.len && (is_word(b[j]) || b[j] == '.') {
+        j += 1
+      }
+      spans.push(Span { start: i, end: j, kind: Kind.Number })
+      i = j
+      continue
+    }
+    if is_word(c) {
+      var j = i + 1
+      while j < b.len && is_word(b[j]) {
+        j += 1
+      }
+      let word = text.slice(i, j)
+      var k = j
+      while k < b.len && b[k] == ' ' {
+        k += 1
+      }
+      if l.keywords.has(word) {
+        spans.push(Span { start: i, end: j, kind: Kind.Keyword })
+      } else if k < b.len && b[k] == '(' {
+        spans.push(Span { start: i, end: j, kind: Kind.Function })
+      } else if l.caps_types && c >= 'A' && c <= 'Z' {
+        spans.push(Span { start: i, end: j, kind: Kind.Type })
+      }
+      i = j
+      continue
+    }
+    i += 1
+  }
+  return spans
+}
+
+fn is_digit(c: u8): bool {
+  return c >= '0' && c <= '9'
+}
+
+// Letters, digits, `_`, and every byte of a character beyond ASCII.
+fn is_word(c: u8): bool {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit(c) || c == '_' || c >= 0x80
+}
+
+fn at(b: Vec[u8], i: i64, s: String): bool {
+  if s.len == 0 || i + s.len > b.len {
+    return false
+  }
+  for k of 0..s.len {
+    if b[i + k] != s[k] {
+      return false
+    }
+  }
+  return true
+}
+
+fn ends_with_at(b: Vec[u8], end: i64, s: String): bool {
+  return s.len > 0 && end >= s.len && at(b, end - s.len, s)
+}
+
+// Where a block comment that is open at `from` ends: after its closing
+// text, or at the end of the line.
+fn block_end(l: Lang, b: Vec[u8], from: i64): i64 {
+  var i = from
+  while i < b.len {
+    if at(b, i, l.block_close) {
+      return i + l.block_close.len
+    }
+    i += 1
+  }
+  return b.len
+}
+
+// Where a string that is open at `from` ends: after its closing quote, or
+// at the end of the line.
+fn string_end(b: Vec[u8], from: i64, q: u8): i64 {
+  var i = from
+  while i < b.len {
+    if b[i] == '\\' {
+      i += 2
+      continue
+    }
+    if b[i] == q {
+      return i + 1
+    }
+    i += 1
+  }
+  return b.len
+}
+
+fn escaped(b: Vec[u8], i: i64): bool {
+  var n: i64 = 0
+  var k = i - 1
+  while k >= 0 && b[k] == '\\' {
+    n += 1
+    k -= 1
+  }
+  return n % 2 == 1
+}
+
+// The end of a character literal at `i`, such as `'a'`, `'\n'` or `'é'`,
+// or `i` when the `'` starts something else, such as a lifetime.
+fn char_end(b: Vec[u8], i: i64): i64 {
+  if i + 2 < b.len && b[i + 1] == '\\' {
+    var j = i + 2
+    while j < b.len && j < i + 12 {
+      if b[j] == '\'' {
+        return j + 1
+      }
+      j += 1
+    }
+    return i
+  }
+  // One character, of up to four bytes, then the closing quote.
+  var j = i + 2
+  while j < b.len && j <= i + 5 {
+    if b[j] == '\'' {
+      return if j > i + 1 { j + 1 } else { i }
+    }
+    if b[j] < 0x80 || b[j] >= 0xC0 {
+      return i
+    }
+    j += 1
+  }
+  return i
+}

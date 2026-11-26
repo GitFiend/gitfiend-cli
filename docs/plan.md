@@ -84,7 +84,7 @@ One module, with packages:
 2. [x] `term` and a demo: raw mode, resize, key echo, a scrolling list. Tests the C glue and the event loop.
    - [x] A test runner in Pithy (`pithy test`, `@test`, `assert`, `assert_eq`), and tests for `term`: `pithy test term`.
 3. [x] Process spawning and `from_utf8` in Pithy's std; a streaming `git log` list with a commit graph in box-drawing characters, ported from gitfiend3.
-4. [ ] Commit diff view with the Stage A highlighter.
+4. [x] Commit diff view with the Stage A highlighter.
 5. [ ] Status view: stage and unstage files and hunks; commit through `$EDITOR`.
 6. [ ] Branches and refs; fetch, push and rebase by handing the terminal to git.
 7. [ ] Measure. Bind libgit2 for slow queries, or add tree-sitter, only where clearly needed.

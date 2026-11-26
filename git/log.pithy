@@ -31,14 +31,9 @@ pub struct Ref {
   pub head: bool
 }
 
-// A `git log` that is running.
+// A `git log` that is running, whose commits are parsed as they come.
 pub struct LogJob {
-  proc: os.Process
-  // Output not yet parsed: the start of a record still coming.
-  pending: Vec[u8]
-  errors: Vec[u8]
-  out_open: bool
-  err_open: bool
+  job: Job
 }
 
 // Fields are separated by the unit separator, and each record ends in a
@@ -51,7 +46,6 @@ const FORMAT = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s"
 // commit after all of its children, which the graph needs.
 pub fn start_log(repo: String, max: i64): Result[LogJob, os.Error] {
   let args = [
-    "git",
     "-c",
     "log.showSignature=false",
     "log",
@@ -61,69 +55,37 @@ pub fn start_log(repo: String, max: i64): Result[LogJob, os.Error] {
     "HEAD",
     "--date-order",
     "--decorate=full",
-    "--no-color",
     "-z",
     "-n",
     max.str(),
     FORMAT,
   ]
-  let p = try os.spawn(args, repo)
-  return Result.Ok(LogJob { proc: p, pending: [], errors: [], out_open: true, err_open: true })
+  return Result.Ok(LogJob { job: try start(repo, args) })
 }
 
-// The file descriptors to wait on until the job is done.
 pub fn fds(j: LogJob): Vec[i32] {
-  var out: Vec[i32] = []
-  if j.out_open {
-    out.push(j.proc.stdout)
-  }
-  if j.err_open {
-    out.push(j.proc.stderr)
-  }
-  return out
+  return j.job.fds()
 }
 
 pub fn done(j: LogJob): bool {
-  return !j.out_open && !j.err_open
+  return j.job.done()
 }
 
 // Reads what git has written and appends each commit it completes. Returns
 // how many it added.
 pub fn pump(mut j: LogJob, mut commits: Vec[Commit]): i64 {
   let before = commits.len
-  if j.out_open {
-    match os.read(j.proc.stdout, 65536) {
-      Result.Ok(Option.Some(bytes)) => {
-        for b of bytes {
-          j.pending.push(b)
-        }
-        j.pending = parse_records(j.pending, mut commits)
-      }
-      _ => j.out_open = false
-    }
-  }
-  if j.err_open {
-    match os.read(j.proc.stderr, 65536) {
-      Result.Ok(Option.Some(bytes)) => {
-        for b of bytes {
-          j.errors.push(b)
-        }
-      }
-      _ => j.err_open = false
-    }
+  if j.job.pump() > 0 {
+    j.job.out = parse_records(j.job.out, mut commits)
   }
   return commits.len - before
 }
 
 // Waits for git to end. An error is what git wrote to standard error.
 pub fn finish(j: LogJob): Result[(), String] {
-  return match os.wait(j.proc) {
-    Result.Ok(0) => Result.Ok(())
-    Result.Ok(status) => {
-      let text = string.from_utf8_lossy(j.errors).trim()
-      Result.Err(if text.len > 0 { text } else { "git log ended with status " + status.str() })
-    }
-    Result.Err(e) => Result.Err(e.message)
+  return match j.job.finish() {
+    Result.Ok(_) => Result.Ok(())
+    Result.Err(message) => Result.Err(message)
   }
 }
 

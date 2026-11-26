@@ -1,0 +1,81 @@
+// Highlighting lines.
+
+fn show(l: Lang, lines: Vec[String]): Vec[String] {
+  var state = State.Normal
+  var out: Vec[String] = []
+  for text of lines {
+    var parts: Vec[String] = []
+    for s of line(l, text, mut state) {
+      parts.push(name(s.kind) + ":" + text.slice(s.start, s.end))
+    }
+    out.push(parts.join(" "))
+  }
+  return out
+}
+
+fn name(k: Kind): String {
+  return match k {
+    Kind.Keyword => "kw"
+    Kind.Type => "ty"
+    Kind.Function => "fn"
+    Kind.String => "str"
+    Kind.Comment => "com"
+    Kind.Number => "num"
+  }
+}
+
+fn lang_of(path: String): Lang {
+  let Option.Some(l) = for_path(path) else {
+    assert(false)
+    return lang(specs()[0])
+  }
+  return l
+}
+
+fn same(got: Vec[String], want: Vec[String]) {
+  if got != want {
+    for g of got {
+      print("|" + g + "|")
+    }
+  }
+  assert(got == want)
+}
+
+@test fn languages_by_extension() {
+  assert_eq(lang_of("src/main.rs").name, "Rust")
+  assert_eq(lang_of("a/b/c.tsx").name, "JavaScript")
+  assert_eq(lang_of("term/screen.pithy").name, "Pithy")
+  assert(for_path("Makefile") == Option.None)
+  assert(for_path("notes.unknown") == Option.None)
+}
+
+@test fn rust_tokens() {
+  let l = lang_of("x.rs")
+  same(show(l, ["pub fn run(x: Vec<u8>) -> i32 { // done"]), ["kw:pub kw:fn fn:run ty:Vec com:// done"])
+  same(show(l, ["let s = \"a \\\" b\"; let n = 0x1F;"]), ["kw:let str:\"a \\\" b\" kw:let num:0x1F"])
+}
+
+@test fn characters_and_lifetimes() {
+  let l = lang_of("x.rs")
+  same(show(l, ["f('a', '\\n', 'é') -> &'static str"]), ["fn:f str:'a' str:'\\n' str:'é' kw:static"])
+}
+
+@test fn block_comments_carry_over() {
+  let l = lang_of("x.c")
+  same(show(l, ["int a; /* starts", "still a comment", "ends */ return 1;"]), ["kw:int com:/* starts", "com:still a comment", "com:ends */ kw:return num:1"])
+}
+
+@test fn multiline_strings_carry_over() {
+  let l = lang_of("x.js")
+  same(show(l, ["const s = `one", "two ${x}", "three` + 1"]), ["kw:const str:`one", "str:two ${x}", "str:three` num:1"])
+}
+
+@test fn a_quote_in_a_line_comment_opens_nothing() {
+  let l = lang_of("x.py")
+  same(show(l, ["x = 1  # it's fine", "def f(): pass"]), ["num:1 com:# it's fine", "kw:def fn:f kw:pass"])
+}
+
+@test fn names_beyond_ascii_are_words() {
+  let l = lang_of("x.go")
+  same(show(l, ["func größe() {}"]), ["kw:func fn:größe"])
+}

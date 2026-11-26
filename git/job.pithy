@@ -1,0 +1,96 @@
+// Running a git command without blocking: its output is read as it comes,
+// when `term.wait` says its pipes are ready.
+
+import "os"
+import "string"
+
+pub struct Job {
+  proc: os.Process
+  // The output so far. A job that parses as it goes may take what it has
+  // parsed out of it.
+  out: Vec[u8]
+  errors: Vec[u8]
+  out_open: bool
+  err_open: bool
+}
+
+// Starts `git` with the arguments in the repository at `repo`. Paths are
+// written as they are, not quoted, unless they hold control characters.
+pub fn start(repo: String, args: Vec[String]): Result[Job, os.Error] {
+  var all = ["git", "-c", "core.quotePath=false", "-c", "color.ui=false"]
+  for a of args {
+    all.push(a)
+  }
+  let p = try os.spawn(all, repo)
+  return Result.Ok(Job { proc: p, out: [], errors: [], out_open: true, err_open: true })
+}
+
+// The file descriptors to wait on until the job is done.
+pub fn fds(j: Job): Vec[i32] {
+  var out: Vec[i32] = []
+  if j.out_open {
+    out.push(j.proc.stdout)
+  }
+  if j.err_open {
+    out.push(j.proc.stderr)
+  }
+  return out
+}
+
+pub fn done(j: Job): bool {
+  return !j.out_open && !j.err_open
+}
+
+// Reads what git has written so far. Returns how many bytes of output came.
+pub fn pump(mut j: Job): i64 {
+  var got: i64 = 0
+  if j.out_open {
+    match os.read(j.proc.stdout, 65536) {
+      Result.Ok(Option.Some(bytes)) => {
+        got = bytes.len
+        for b of bytes {
+          j.out.push(b)
+        }
+      }
+      _ => j.out_open = false
+    }
+  }
+  if j.err_open {
+    match os.read(j.proc.stderr, 65536) {
+      Result.Ok(Option.Some(bytes)) => {
+        for b of bytes {
+          j.errors.push(b)
+        }
+      }
+      _ => j.err_open = false
+    }
+  }
+  return got
+}
+
+// Waits for git to end, and gives its output, or what it wrote to standard
+// error if it failed.
+pub fn finish(j: Job): Result[Vec[u8], String] {
+  return match os.wait(j.proc) {
+    Result.Ok(0) => Result.Ok(j.out)
+    Result.Ok(status) => {
+      let text = string.from_utf8_lossy(j.errors).trim()
+      Result.Err(if text.len > 0 { text } else { "git ended with status " + status.str() })
+    }
+    Result.Err(e) => Result.Err(e.message)
+  }
+}
+
+// Runs a job to its end, for tests and for commands too quick to show
+// progress for.
+pub fn run(repo: String, args: Vec[String]): Result[Vec[u8], String] {
+  var j = match start(repo, args) {
+    Result.Ok(j) => j
+    Result.Err(e) => return Result.Err(e.message)
+  }
+  while !j.done() {
+    os.poll(j.fds(), -1)
+    j.pump()
+  }
+  return j.finish()
+}

@@ -1,0 +1,438 @@
+// The commit view: a commit's files on the left, and on the right the
+// diff of the one selected, highlighted, or the full message when the
+// first entry, "Message", is selected.
+
+import "gitfiend/git"
+import "gitfiend/hl"
+import "gitfiend/term" { Color, Key, KeyEvent, MouseKind, Style, fg, with_bg, with_bold }
+
+struct CommitView {
+  open: bool
+  commit: git.Commit
+  job: Option[git.Job]
+  diff: git.CommitDiff
+  error: String
+  // 0 for the message, and 1 + the index of a file.
+  selected: i64
+  scroll: i64
+  // The selected file's lines, ready to draw.
+  lines: Vec[ViewLine]
+}
+
+struct ViewLine {
+  kind: git.LineKind
+  old_no: i64
+  new_no: i64
+  // With tabs expanded.
+  text: String
+  spans: Vec[hl.Span]
+}
+
+fn closed_view(): CommitView {
+  return CommitView {
+    open: false,
+    commit: git.Commit { id: "", parents: [], author: "", email: "", time: 0, refs: [], subject: "" },
+    job: Option.None,
+    diff: git.CommitDiff { message: "", files: [] },
+    error: "",
+    selected: 0,
+    scroll: 0,
+    lines: [],
+  }
+}
+
+fn open_view(repo: String, c: git.Commit): CommitView {
+  var v = closed_view()
+  v.open = true
+  v.commit = c
+  v.diff.message = c.subject
+  match git.start_show(repo, c.id) {
+    Result.Ok(j) => v.job = Option.Some(j)
+    Result.Err(e) => v.error = "cannot run git: " + e.message
+  }
+  return v
+}
+
+fn view_fds(v: CommitView): Vec[i32] {
+  return match v.job {
+    Option.Some(j) => j.fds()
+    Option.None => []
+  }
+}
+
+// Reads what `git show` has written. The diff is parsed when it is all
+// there.
+fn view_load(mut v: CommitView) {
+  var finished = false
+  match mut v.job {
+    Option.Some(j) => {
+      j.pump()
+      finished = j.done()
+    }
+    Option.None => {}
+  }
+  if !finished {
+    return
+  }
+  let Option.Some(j) = v.job else { return }
+  v.job = Option.None
+  match j.finish() {
+    Result.Ok(out) => {
+      v.diff = git.parse_show(out)
+      // Open on the first file rather than the message, which is mostly
+      // the subject the log already shows.
+      v.selected = if v.diff.files.len > 0 { 1 } else { 0 }
+      select(mut v, v.selected)
+    }
+    Result.Err(message) => v.error = message
+  }
+}
+
+fn select(mut v: CommitView, i: i64) {
+  v.selected = clamp(i, 0, v.diff.files.len)
+  v.scroll = 0
+  v.lines = if v.selected == 0 { [] } else { view_lines(v.diff.files[v.selected - 1]) }
+}
+
+const TAB = 4
+
+fn expand_tabs(s: String): String {
+  if !s.contains("\t") {
+    return s
+  }
+  var out: Vec[u8] = []
+  var col: i64 = 0
+  for b of s {
+    if b == '\t' {
+      out.push(' ')
+      col += 1
+      while col % TAB != 0 {
+        out.push(' ')
+        col += 1
+      }
+    } else {
+      out.push(b)
+      // Count characters, not the bytes after the first of one.
+      if b < 0x80 || b >= 0xC0 {
+        col += 1
+      }
+    }
+  }
+  return out as String
+}
+
+// Highlights a file's lines. The old and new sides are followed apart, so
+// that a comment opened on a removed line does not run on into added ones,
+// and each hunk starts afresh, since the lines between hunks are not shown.
+fn view_lines(f: git.FileDiff): Vec[ViewLine] {
+  var out: Vec[ViewLine] = []
+  let lang = hl.for_path(f.path())
+  var old_state = hl.State.Normal
+  var new_state = hl.State.Normal
+  for d of f.lines {
+    let text = expand_tabs(d.text)
+    var spans: Vec[hl.Span] = []
+    match lang {
+      Option.Some(l) => {
+        match d.kind {
+          git.LineKind.Hunk => {
+            old_state = hl.State.Normal
+            new_state = hl.State.Normal
+          }
+          git.LineKind.Context => {
+            spans = hl.line(l, text, mut new_state)
+            hl.line(l, text, mut old_state)
+          }
+          git.LineKind.Added => spans = hl.line(l, text, mut new_state)
+          git.LineKind.Removed => spans = hl.line(l, text, mut old_state)
+          git.LineKind.NoNewline => {}
+        }
+      }
+      Option.None => {}
+    }
+    out.push(ViewLine { kind: d.kind, old_no: d.old_no, new_no: d.new_no, text: text, spans: spans })
+  }
+  return out
+}
+
+// Handles a key. Returns false when the view should close.
+fn view_key(mut v: CommitView, k: KeyEvent, page: i64): bool {
+  match k.key {
+    Key.Char('q') | Key.Char('h') | Key.Esc | Key.Left => return false
+    Key.Char('j') | Key.Down => select(mut v, v.selected + 1)
+    Key.Char('k') | Key.Up => select(mut v, v.selected - 1)
+    Key.Char('J') => scroll(mut v, 1, page)
+    Key.Char('K') => scroll(mut v, -1, page)
+    Key.Char(' ') | Key.PageDown => scroll(mut v, page - 1, page)
+    Key.Char('b') | Key.PageUp => scroll(mut v, 1 - page, page)
+    Key.Char('d') if k.ctrl => scroll(mut v, page / 2, page)
+    Key.Char('u') if k.ctrl => scroll(mut v, -page / 2, page)
+    _ => {}
+  }
+  return true
+}
+
+fn view_mouse(mut v: CommitView, kind: MouseKind, x: i64, y: i64, list_w: i64, page: i64) {
+  match kind {
+    MouseKind.ScrollUp => {
+      if x < list_w {
+        select(mut v, v.selected - 1)
+      } else {
+        scroll(mut v, -3, page)
+      }
+    }
+    MouseKind.ScrollDown => {
+      if x < list_w {
+        select(mut v, v.selected + 1)
+      } else {
+        scroll(mut v, 3, page)
+      }
+    }
+    MouseKind.Press(0) => {
+      if x < list_w && y >= 1 && y - 1 <= v.diff.files.len {
+        select(mut v, y - 1)
+      }
+    }
+    _ => {}
+  }
+}
+
+fn scroll(mut v: CommitView, by: i64, page: i64) {
+  let total = if v.selected == 0 { message_lines(v).len } else { v.lines.len }
+  v.scroll = clamp(v.scroll + by, 0, total - page)
+}
+
+fn message_lines(v: CommitView): Vec[String] {
+  let c = v.commit
+  var out = [
+    "commit " + c.id,
+    "Author: " + c.author + " <" + c.email + ">",
+    "Date:   " + date(c.time) + " (" + ago(c.time) + " ago)",
+    "",
+  ]
+  for line of v.diff.message.split("\n") {
+    out.push(expand_tabs(line))
+  }
+  return out
+}
+
+// ---- drawing ----
+
+const ADDED_BG = Color.Rgb(28, 52, 36)
+const REMOVED_BG = Color.Rgb(62, 32, 36)
+const HUNK = Color.Rgb(97, 175, 239)
+const KEYWORD = Color.Rgb(198, 120, 221)
+const TYPE = Color.Rgb(229, 192, 123)
+const FUNCTION = Color.Rgb(97, 175, 239)
+const STRING = Color.Rgb(152, 195, 121)
+const COMMENT = Color.Rgb(110, 118, 135)
+const NUMBER = Color.Rgb(209, 154, 102)
+
+fn list_width(w: i64): i64 {
+  return clamp(w / 3, 20, 44)
+}
+
+fn draw_view(mut b: term.Buffer, v: CommitView) {
+  b.clear()
+  let w = b.width
+  let h = b.height
+  let bar = with_bg(fg(TEXT), BAR)
+  b.fill(0, 0, w, 1, bar)
+  let x = b.put(1, 0, w, v.commit.id.slice(0, min(8, v.commit.id.len)), with_bold(with_bg(fg(TAG), BAR)))
+  b.put(x + 2, 0, w - 1, v.commit.subject, bar)
+
+  let lw = list_width(w)
+  let body_h = h - 2
+  draw_files(mut b, v, lw, body_h)
+  for y of 1..h - 1 {
+    b.put(lw, y, lw + 1, "│", fg(DIM))
+  }
+  if v.selected == 0 {
+    let lines = message_lines(v)
+    for row of 0..body_h {
+      let i = v.scroll + row
+      if i >= lines.len {
+        break
+      }
+      let style = if i == 0 { fg(TAG) } else if i < 3 { fg(DIM) } else { fg(TEXT) }
+      b.put(lw + 2, row + 1, w, lines[i], style)
+    }
+  } else {
+    let f = v.diff.files[v.selected - 1]
+    if f.binary {
+      b.put(lw + 2, 1, w, "Binary file", fg(DIM))
+    } else if v.lines.len == 0 {
+      b.put(lw + 2, 1, w, "No changes to the contents", fg(DIM))
+    }
+    for row of 0..body_h {
+      let i = v.scroll + row
+      if i >= v.lines.len {
+        break
+      }
+      draw_line(mut b, v.lines[i], lw + 1, row + 1)
+    }
+  }
+
+  b.fill(0, h - 1, w, 1, bar)
+  if v.error.len > 0 {
+    b.put(1, h - 1, w, v.error, with_bg(fg(ERROR), BAR))
+  } else if v.job != Option.None {
+    b.put(1, h - 1, w, "loading…", with_bg(fg(DIM), BAR))
+  } else {
+    b.put(1, h - 1, w, "j/k file · space/b page · J/K line · esc back", with_bg(fg(DIM), BAR))
+  }
+}
+
+fn draw_files(mut b: term.Buffer, v: CommitView, lw: i64, body_h: i64) {
+  for row of 0..body_h {
+    if row > v.diff.files.len {
+      break
+    }
+    let y = row + 1
+    var base = fg(TEXT)
+    if row == v.selected {
+      base = with_bg(base, SELECTED)
+      b.fill(0, y, lw, 1, base)
+    }
+    if row == 0 {
+      b.put(1, y, lw, "Message", with_bold(base))
+      continue
+    }
+    let f = v.diff.files[row - 1]
+    b.put(1, y, 2, status_letter(f.status), with_fg(base, status_colour(f.status)))
+    let counts = if f.binary { "bin" } else { "+" + f.added.str() + " -" + f.removed.str() }
+    let counts_x = lw - 1 - term.text_width(counts)
+    b.put(counts_x, y, lw, counts, with_fg(base, DIM))
+    b.put(3, y, counts_x - 1, short_path(f.path(), counts_x - 4), base)
+  }
+}
+
+// A path cut from the left to fit, keeping the file's name.
+fn short_path(p: String, room: i64): String {
+  let w = term.text_width(p)
+  if w <= room || room < 2 {
+    return p
+  }
+  var start = w - room + 1
+  // Move to the start of a character.
+  while start < p.len && p[start] >= 0x80 && p[start] < 0xC0 {
+    start += 1
+  }
+  return "…" + p.slice(start, p.len)
+}
+
+fn status_letter(s: git.FileStatus): String {
+  return match s {
+    git.FileStatus.Added => "A"
+    git.FileStatus.Deleted => "D"
+    git.FileStatus.Modified => "M"
+    git.FileStatus.Renamed => "R"
+    git.FileStatus.Copied => "C"
+  }
+}
+
+fn status_colour(s: git.FileStatus): Color {
+  return match s {
+    git.FileStatus.Added => BRANCH
+    git.FileStatus.Deleted => ERROR
+    git.FileStatus.Modified => TAG
+    _ => REMOTE
+  }
+}
+
+fn draw_line(mut b: term.Buffer, l: ViewLine, x0: i64, y: i64) {
+  let w = b.width
+  let bg = match l.kind {
+    git.LineKind.Added => ADDED_BG
+    git.LineKind.Removed => REMOVED_BG
+    _ => Color.Default
+  }
+  let base = with_bg(fg(TEXT), bg)
+  if bg != Color.Default {
+    b.fill(x0, y, w - x0, 1, base)
+  }
+  if l.kind == git.LineKind.Hunk || l.kind == git.LineKind.NoNewline {
+    b.put(x0 + 1, y, w, l.text, fg(if l.kind == git.LineKind.Hunk { HUNK } else { DIM }))
+    return
+  }
+  let nums = with_fg(base, DIM)
+  b.put(x0 + 1, y, w, number(l.old_no), nums)
+  b.put(x0 + 6, y, w, number(l.new_no), nums)
+  let sign = match l.kind {
+    git.LineKind.Added => "+"
+    git.LineKind.Removed => "-"
+    _ => " "
+  }
+  b.put(x0 + 11, y, w, sign, nums)
+  // The text, in runs: plain between the highlighted spans.
+  var x = x0 + 13
+  var at: i64 = 0
+  for s of l.spans {
+    if s.start > at {
+      x = b.put(x, y, w, l.text.slice(at, s.start), base)
+    }
+    x = b.put(x, y, w, l.text.slice(s.start, s.end), with_fg(base, kind_colour(s.kind)))
+    at = s.end
+  }
+  if at < l.text.len {
+    b.put(x, y, w, l.text.slice(at, l.text.len), base)
+  }
+}
+
+// A line number right-aligned in four columns, or blanks for none.
+fn number(n: i64): String {
+  if n == 0 {
+    return "    "
+  }
+  let s = n.str()
+  return if s.len >= 4 { s } else { " ".repeat(4 - s.len) + s }
+}
+
+fn kind_colour(k: hl.Kind): Color {
+  return match k {
+    hl.Kind.Keyword => KEYWORD
+    hl.Kind.Type => TYPE
+    hl.Kind.Function => FUNCTION
+    hl.Kind.String => STRING
+    hl.Kind.Comment => COMMENT
+    hl.Kind.Number => NUMBER
+  }
+}
+
+fn min(a: i64, b: i64): i64 {
+  return if a < b { a } else { b }
+}
+
+// ---- dates ----
+
+// A time as `2026-11-26 14:03 UTC`.
+fn date(t: i64): String {
+  let days = floor_div(t, 86400)
+  let secs = t - days * 86400
+  let d = civil(days)
+  return d[0].str() + "-" + two(d[1]) + "-" + two(d[2]) + " " + two(secs / 3600) + ":" + two(secs / 60 % 60) + " UTC"
+}
+
+fn two(n: i64): String {
+  return if n < 10 { "0" + n.str() } else { n.str() }
+}
+
+fn floor_div(a: i64, b: i64): i64 {
+  let q = a / b
+  return if a % b < 0 { q - 1 } else { q }
+}
+
+// The year, month and day of a count of days since 1970-01-01, by Howard
+// Hinnant's `civil_from_days`.
+fn civil(days: i64): Vec[i64] {
+  let z = days + 719468
+  let era = floor_div(z, 146097)
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let day = doy - (153 * mp + 2) / 5 + 1
+  let month = if mp < 10 { mp + 3 } else { mp - 9 }
+  let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+  return [year, month, day]
+}
