@@ -62,7 +62,10 @@ Roughly in the order the app will hit them. They are fixed in Pithy as they come
 3. **`Vec[u8]` helpers:** split on a byte, find a byte, parse integers from bytes. Git parsing stays in bytes until display.
 4. **Code point decoding and display width** in `string`.
 5. **Directory listing and `stat`,** so that `.git` mtimes can decide when to refresh.
-6. **Later:** callbacks (phase 5 step 5) and threads (phase 8). Neither blocks the first version.
+6. **Found while building `term`:**
+   - **Traps skip all cleanup.** `pithy_trap` calls `_Exit`, so a trap leaves the terminal in raw mode on the alternate screen, and its message is printed to the alternate screen and lost. A hook the runtime calls before printing a trap (registered from C or Pithy) would fix it.
+   - **No escape for control characters in strings.** There is no `\x1b` or `\e`, so escape sequences are built byte by byte (`out.csi("?25l")`).
+7. **Later:** callbacks (phase 5 step 5) and threads (phase 8). Neither blocks the first version.
 
 ## Layout
 
@@ -78,8 +81,8 @@ One module, with packages:
 
 ## Steps
 
-1. [ ] `pithy.mod` and the package skeleton.
-2. [ ] `term` and a demo: raw mode, resize, key echo, a scrolling list. Tests the C glue and the event loop.
+1. [x] `pithy.mod` and the package skeleton. Packages are added as they get code; `term` and `demo` exist so far.
+2. [x] `term` and a demo: raw mode, resize, key echo, a scrolling list. Tests the C glue and the event loop.
 3. [ ] Process spawning and `from_utf8` in Pithy's std; a streaming `git log` list with a commit graph in box-drawing characters, ported from gitfiend3.
 4. [ ] Commit diff view with the Stage A highlighter.
 5. [ ] Status view: stage and unstage files and hunks; commit through `$EDITOR`.

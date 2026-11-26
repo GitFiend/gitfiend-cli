@@ -1,0 +1,193 @@
+// A demo of the `term` package: a scrolling list with a header and a status
+// line that shows the last event.
+//
+//   pithy run demo
+//
+// j, k, the arrows, Page Up and Down, Home, End and the mouse wheel move;
+// a click selects; q or Ctrl+C quits.
+
+import "os"
+import "gitfiend/term" {
+  Color,
+  Event,
+  Key,
+  KeyEvent,
+  MouseKind,
+  Style,
+  fg,
+  rgb,
+  with_bg,
+  with_bold,
+}
+
+struct State {
+  items: Vec[String]
+  selected: i64
+  top: i64
+  last: String
+  running: bool
+}
+
+fn main(): i32 {
+  var t = match term.open() {
+    Result.Ok(t) => t
+    Result.Err(e) => {
+      os.eprint("demo: " + e.message)
+      return 1
+    }
+  }
+  var s = State { items: items(), selected: 0, top: 0, last: "none yet", running: true }
+  while s.running {
+    draw(mut t.frame, mut s)
+    t.present()
+    let Option.Some(e) = t.next_event(-1) else { continue }
+    s.last = describe(e)
+    handle(mut s, e, t.frame.height - 2)
+  }
+  t.close()
+  return 0
+}
+
+fn items(): Vec[String] {
+  let samples = ["Fix the parser", "Add 日本語 support", "Refactor ✨ things", "Merge branch 'main'", "Bump version"]
+  var out: Vec[String] = []
+  for i of 0..1000 {
+    out.push((i + 1).str() + "  " + samples[i % samples.len])
+  }
+  return out
+}
+
+fn handle(mut s: State, e: Event, page: i64) {
+  match e {
+    Event.Key(k) => key(mut s, k, page)
+    Event.Mouse(m) => {
+      match m.kind {
+        MouseKind.ScrollUp => move(mut s, -3)
+        MouseKind.ScrollDown => move(mut s, 3)
+        MouseKind.Press(0) => {
+          if m.y >= 1 && m.y - 1 + s.top < s.items.len {
+            s.selected = m.y - 1 + s.top
+          }
+        }
+        _ => {}
+      }
+    }
+    _ => {}
+  }
+}
+
+fn key(mut s: State, k: KeyEvent, page: i64) {
+  match k.key {
+    Key.Char('q') => s.running = false
+    Key.Char('c') if k.ctrl => s.running = false
+    Key.Char('j') | Key.Down => move(mut s, 1)
+    Key.Char('k') | Key.Up => move(mut s, -1)
+    Key.PageDown => move(mut s, page)
+    Key.PageUp => move(mut s, -page)
+    Key.Home => move(mut s, -s.items.len)
+    Key.End => move(mut s, s.items.len)
+    _ => {}
+  }
+}
+
+fn move(mut s: State, by: i64) {
+  s.selected += by
+  if s.selected < 0 {
+    s.selected = 0
+  }
+  if s.selected >= s.items.len {
+    s.selected = s.items.len - 1
+  }
+}
+
+const HEADER = Color.Rgb(40, 44, 52)
+const SELECTED = Color.Rgb(62, 68, 81)
+
+fn draw(mut b: term.Buffer, mut s: State) {
+  b.clear()
+  let w = b.width
+  let h = b.height
+  let list_h = h - 2
+  // Keep the selection on screen.
+  if s.selected < s.top {
+    s.top = s.selected
+  }
+  if list_h > 0 && s.selected >= s.top + list_h {
+    s.top = s.selected - list_h + 1
+  }
+  let head = with_bold(with_bg(fg(rgb(220, 220, 220)), HEADER))
+  b.fill(0, 0, w, 1, head)
+  b.put(1, 0, w, "gitfiend term demo", head)
+  let size = w.str() + "×" + h.str()
+  b.put(w - term.text_width(size) - 1, 0, w, size, head)
+  for row of 0..list_h {
+    let i = s.top + row
+    if i >= s.items.len {
+      break
+    }
+    var style = fg(Color.Default)
+    if i == s.selected {
+      style = with_bg(style, SELECTED)
+      b.fill(0, row + 1, w, 1, style)
+    }
+    b.put(1, row + 1, w, s.items[i], style)
+  }
+  let status = with_bg(fg(rgb(160, 160, 160)), HEADER)
+  b.fill(0, h - 1, w, 1, status)
+  b.put(1, h - 1, w, "last event: " + s.last, status)
+}
+
+fn describe(e: Event): String {
+  return match e {
+    Event.Key(k) => {
+      var text = ""
+      if k.ctrl {
+        text += "Ctrl+"
+      }
+      if k.alt {
+        text += "Alt+"
+      }
+      if k.shift {
+        text += "Shift+"
+      }
+      text + key_name(k.key)
+    }
+    Event.Mouse(m) => mouse_name(m.kind) + " at " + m.x.str() + "," + m.y.str()
+    Event.Paste(p) => "paste of " + p.len.str() + " bytes"
+    Event.Resize(w, h) => "resize to " + w.str() + "×" + h.str()
+  }
+}
+
+fn key_name(k: Key): String {
+  return match k {
+    Key.Char(' ') => "Space"
+    Key.Char(c) => term.char_str(c)
+    Key.Enter => "Enter"
+    Key.Tab => "Tab"
+    Key.BackTab => "BackTab"
+    Key.Backspace => "Backspace"
+    Key.Esc => "Esc"
+    Key.Up => "Up"
+    Key.Down => "Down"
+    Key.Left => "Left"
+    Key.Right => "Right"
+    Key.Home => "Home"
+    Key.End => "End"
+    Key.PageUp => "PageUp"
+    Key.PageDown => "PageDown"
+    Key.Insert => "Insert"
+    Key.Delete => "Delete"
+    Key.F(n) => "F" + n.str()
+  }
+}
+
+fn mouse_name(k: MouseKind): String {
+  return match k {
+    MouseKind.Press(b) => "press " + b.str()
+    MouseKind.Release(b) => "release " + b.str()
+    MouseKind.Drag(b) => "drag " + b.str()
+    MouseKind.Move => "move"
+    MouseKind.ScrollUp => "scroll up"
+    MouseKind.ScrollDown => "scroll down"
+  }
+}

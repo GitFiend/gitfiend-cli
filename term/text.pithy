@@ -1,0 +1,160 @@
+// Text as the terminal sees it: code points decoded from UTF-8 and encoded
+// back, and the number of columns each one takes.
+
+// A code point and the number of bytes it took. A `len` of 0 means the
+// bytes end in the middle of a character.
+pub struct Decoded {
+  pub cp: u32
+  pub len: i64
+}
+
+// What stands in for bytes that are not UTF-8.
+pub const REPLACEMENT: u32 = 0xFFFD
+
+// The code point that starts at byte `i` of `b`. Bytes that are not UTF-8
+// decode one at a time as `REPLACEMENT`.
+pub fn decode(b: Vec[u8], i: i64): Decoded {
+  let b0 = b[i]
+  if b0 < 0x80 {
+    return Decoded { cp: b0 as u32, len: 1 }
+  }
+  var need: i64 = 0
+  var cp: u32 = 0
+  var min: u32 = 0
+  if b0 & 0xE0 == 0xC0 {
+    need = 1
+    cp = (b0 & 0x1F) as u32
+    min = 0x80
+  } else if b0 & 0xF0 == 0xE0 {
+    need = 2
+    cp = (b0 & 0x0F) as u32
+    min = 0x800
+  } else if b0 & 0xF8 == 0xF0 {
+    need = 3
+    cp = (b0 & 0x07) as u32
+    min = 0x10000
+  } else {
+    return Decoded { cp: REPLACEMENT, len: 1 }
+  }
+  if i + need >= b.len {
+    // Check each byte that is there, so that a bad one is reported now.
+    var j = i + 1
+    while j < b.len {
+      if b[j] & 0xC0 != 0x80 {
+        return Decoded { cp: REPLACEMENT, len: 1 }
+      }
+      j += 1
+    }
+    return Decoded { cp: 0, len: 0 }
+  }
+  var k: i64 = 1
+  while k <= need {
+    let c = b[i + k]
+    if c & 0xC0 != 0x80 {
+      return Decoded { cp: REPLACEMENT, len: 1 }
+    }
+    cp = (cp << 6) | (c & 0x3F) as u32
+    k += 1
+  }
+  if cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+    return Decoded { cp: REPLACEMENT, len: 1 }
+  }
+  return Decoded { cp: cp, len: need + 1 }
+}
+
+// Appends the UTF-8 bytes of a code point.
+pub fn encode(mut out: Vec[u8], cp: u32) {
+  if cp < 0x80 {
+    out.push(cp as u8)
+  } else if cp < 0x800 {
+    out.push((0xC0 | (cp >> 6)) as u8)
+    out.push((0x80 | (cp & 0x3F)) as u8)
+  } else if cp < 0x10000 {
+    out.push((0xE0 | (cp >> 12)) as u8)
+    out.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+    out.push((0x80 | (cp & 0x3F)) as u8)
+  } else {
+    out.push((0xF0 | (cp >> 18)) as u8)
+    out.push((0x80 | ((cp >> 12) & 0x3F)) as u8)
+    out.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+    out.push((0x80 | (cp & 0x3F)) as u8)
+  }
+}
+
+// A one-character `String`.
+pub fn char_str(cp: u32): String {
+  var b: Vec[u8] = []
+  encode(mut b, cp)
+  return b as String
+}
+
+// Bytes as text, with each run that is not UTF-8 replaced.
+pub fn lossy(b: Vec[u8]): String {
+  var out: Vec[u8] = []
+  var i: i64 = 0
+  while i < b.len {
+    let d = decode(b, i)
+    if d.len == 0 {
+      encode(mut out, REPLACEMENT)
+      break
+    }
+    encode(mut out, d.cp)
+    i += d.len
+  }
+  return out as String
+}
+
+// How many columns a code point takes: 0 for marks that combine with the
+// character before, 2 for wide East Asian characters and most emoji, and 1
+// for the rest. Control characters count as 1, since the screen draws them
+// as a placeholder.
+pub fn width(cp: u32): i64 {
+  if cp < 0x300 {
+    return 1
+  }
+  if in_ranges(cp, zero_width) {
+    return 0
+  }
+  if cp >= 0x1100 && in_ranges(cp, wide) {
+    return 2
+  }
+  return 1
+}
+
+// The columns a `String` takes.
+pub fn text_width(s: String): i64 {
+  let b = s as Vec[u8]
+  var w: i64 = 0
+  var i: i64 = 0
+  while i < b.len {
+    let d = decode(b, i)
+    w += width(d.cp)
+    i += d.len
+  }
+  return w
+}
+
+struct Range {
+  lo: u32
+  hi: u32
+}
+
+fn in_ranges(cp: u32, ranges: Vec[Range]): bool {
+  // Binary search over sorted, non-overlapping ranges.
+  var lo: i64 = 0
+  var hi = ranges.len
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let r = ranges[mid]
+    if cp < r.lo {
+      hi = mid
+    } else if cp > r.hi {
+      lo = mid + 1
+    } else {
+      return true
+    }
+  }
+  return false
+}
+
+// The tables are in width_tables.pithy.

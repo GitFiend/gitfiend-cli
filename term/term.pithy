@@ -1,0 +1,170 @@
+// The terminal: raw mode on the alternate screen, events from the keyboard,
+// the mouse and resizes, and frames drawn by diffing a cell buffer against
+// the last one.
+//
+//   var t = try term.open()
+//   while running {
+//     t.frame.clear()
+//     ... draw into t.frame ...
+//     t.present()
+//     let Option.Some(e) = t.next_event(-1) else { continue }
+//     ...
+//   }
+//   t.close()
+
+import "c"
+import "os"
+
+pub struct Term {
+  // What the next `present` draws. It is the terminal's size.
+  pub frame: Buffer
+  // What the terminal shows now.
+  front: Buffer
+  resize_fd: i32
+  // Bytes read but not yet parsed, and events parsed but not yet returned.
+  pending: Vec[u8]
+  events: Vec[Event]
+  out: Vec[u8]
+}
+
+pub struct Size {
+  pub width: i64
+  pub height: i64
+}
+
+@name("gf_term_enter") extern fn c_enter(): i32
+@name("gf_term_leave") extern fn c_leave()
+@name("gf_term_resize_fd") extern fn c_resize_fd(): i32
+@name("gf_term_drain") extern fn c_drain(fd: i32)
+@name("gf_term_size") extern fn c_size(mut cols: i32, mut rows: i32): i32
+@name("gf_term_poll") extern fn c_poll(fds: ptr[i32], n: i32, mut ready: ptr[u8], timeout_ms: i32): i32
+@name("gf_term_read") extern fn c_read(fd: i32, mut buf: ptr[u8], cap: i64): i64
+@name("gf_term_write") extern fn c_write(fd: i32, buf: ptr[u8], n: i64): i32
+@name("strerror") extern fn c_strerror(code: i32): ptr[u8]
+
+const STDIN: i32 = 0
+const STDOUT: i32 = 1
+
+// How long to wait for the rest of an escape sequence before taking what
+// has come as keys, so that a lone ESC is the Esc key.
+const ESC_WAIT_MS: i64 = 30
+
+fn error(code: i32): os.Error {
+  return os.Error { code: code, message: unsafe { c.from_cstr(c_strerror(code)) } }
+}
+
+// Takes over the terminal: raw mode, the alternate screen, a hidden cursor,
+// mouse reports and bracketed paste.
+pub fn open(): Result[Term, os.Error] {
+  let code = c_enter()
+  if code != 0 {
+    return Result.Err(error(code))
+  }
+  let s = size()
+  var out: Vec[u8] = []
+  out.csi("?1049h")     // the alternate screen
+  out.csi("?25l")       // hide the cursor
+  out.csi("?1000h")     // mouse buttons
+  out.csi("?1002h")     // and drags
+  out.csi("?1006h")     // in SGR form
+  out.csi("?2004h")     // bracketed paste
+  write(out)
+  return Result.Ok(
+    Term {
+      frame: buffer(s.width, s.height),
+      front: buffer(0, 0),
+      resize_fd: c_resize_fd(),
+      pending: [],
+      events: [],
+      out: [],
+    },
+  )
+}
+
+// Gives the terminal back as it was.
+pub fn close(mut t: Term) {
+  var out: Vec[u8] = []
+  out.csi("0m")
+  out.csi("?2004l")
+  out.csi("?1006l")
+  out.csi("?1002l")
+  out.csi("?1000l")
+  out.csi("?25h")
+  out.csi("?1049l")
+  write(out)
+  c_leave()
+}
+
+// The terminal's size, or 80 by 24 if it cannot be found.
+pub fn size(): Size {
+  var cols: i32 = 0
+  var rows: i32 = 0
+  if c_size(mut cols, mut rows) != 0 || cols == 0 || rows == 0 {
+    return Size { width: 80, height: 24 }
+  }
+  return Size { width: cols as i64, height: rows as i64 }
+}
+
+fn write(out: Vec[u8]) {
+  c_write(STDOUT, out, out.len)
+}
+
+// Draws `t.frame` and makes it what the terminal shows. The next frame
+// starts as a copy of it.
+pub fn present(mut t: Term) {
+  t.out = []
+  render(t.front, t.frame, mut t.out)
+  write(t.out)
+  t.front = t.frame
+}
+
+// Waits up to `timeout_ms` for the next event, or for ever when it is
+// negative. Returns `None` when the time passes first. A resize also
+// resizes `t.frame`, and the next `present` draws the whole screen.
+pub fn next_event(mut t: Term, timeout_ms: i64): Option[Event] {
+  while true {
+    if t.events.len > 0 {
+      return Option.Some(t.events.remove(0))
+    }
+    let waiting = t.pending.len > 0
+    let wait = if waiting && (timeout_ms < 0 || timeout_ms > ESC_WAIT_MS) { ESC_WAIT_MS } else { timeout_ms }
+    let fds: Vec[i32] = [STDIN, t.resize_fd]
+    var ready: Vec[u8] = [0, 0]
+    let n = c_poll(fds, 2, mut ready, wait as i32)
+    if n <= 0 {
+      if waiting {
+        // The rest of the sequence did not come: take what is there.
+        take_events(mut t, true)
+        if t.events.len > 0 {
+          continue
+        }
+      }
+      return Option.None
+    }
+    if ready[1] != 0 {
+      c_drain(t.resize_fd)
+      let s = size()
+      t.frame = buffer(s.width, s.height)
+      t.front = buffer(0, 0)
+      t.events.push(Event.Resize(s.width, s.height))
+    }
+    if ready[0] != 0 {
+      var buf: Vec[u8] = [0; 4096]
+      let got = c_read(STDIN, mut buf, buf.len)
+      if got > 0 {
+        for i of 0..got {
+          t.pending.push(buf[i])
+        }
+        take_events(mut t, false)
+      }
+    }
+  }
+  return Option.None
+}
+
+fn take_events(mut t: Term, flush: bool) {
+  let used = parse_all(t.pending, mut t.events, flush)
+  if used > 0 {
+    t.pending = t.pending.slice(used, t.pending.len)
+  }
+}

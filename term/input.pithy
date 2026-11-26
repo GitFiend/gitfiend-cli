@@ -1,0 +1,335 @@
+// Turning the bytes the terminal sends into events: keys, with xterm's
+// encoding of modifiers, SGR mouse reports, and bracketed paste.
+
+pub enum Key {
+  Char(u32)
+  Enter
+  Tab
+  BackTab
+  Backspace
+  Esc
+  Up
+  Down
+  Left
+  Right
+  Home
+  End
+  PageUp
+  PageDown
+  Insert
+  Delete
+  F(u8)
+}
+
+// A key and the modifiers held with it. A `Char` carries its case, so
+// shift is set only for keys that have no case of their own.
+pub struct KeyEvent {
+  pub key: Key
+  pub ctrl: bool
+  pub alt: bool
+  pub shift: bool
+}
+
+pub enum MouseKind {
+  Press(u8)      // the button: 0 left, 1 middle, 2 right
+  Release(u8)
+  Drag(u8)
+  Move
+  ScrollUp
+  ScrollDown
+}
+
+// A mouse event at a cell, counted from 0 at the top left.
+pub struct MouseEvent {
+  pub kind: MouseKind
+  pub x: i64
+  pub y: i64
+  pub ctrl: bool
+  pub alt: bool
+  pub shift: bool
+}
+
+pub enum Event {
+  Key(KeyEvent)
+  Mouse(MouseEvent)
+  Paste(String)
+  Resize(i64, i64)
+}
+
+// The result of parsing at the start of the waiting bytes: an event and
+// the bytes it took, bytes to skip, or a sequence that has not all arrived.
+enum Parsed {
+  Done(Event, i64)
+  Skip(i64)
+  Incomplete
+}
+
+pub fn key(k: Key): Event {
+  return Event.Key(KeyEvent { key: k, ctrl: false, alt: false, shift: false })
+}
+
+fn key_mods(k: Key, mods: i64): Event {
+  // xterm sends 1 + a bit set: 1 shift, 2 alt, 4 ctrl.
+  let m = if mods > 0 { mods - 1 } else { 0 }
+  return Event.Key(KeyEvent { key: k, ctrl: m & 4 != 0, alt: m & 2 != 0, shift: m & 1 != 0 })
+}
+
+fn ctrl(cp: u32): Event {
+  return Event.Key(KeyEvent { key: Key.Char(cp), ctrl: true, alt: false, shift: false })
+}
+
+// Parses every complete event in `b` from `start`, appending them to
+// `events`, and returns where the unparsed bytes begin. With `flush`, no
+// more bytes are coming soon, so a lone ESC is the Esc key and a partial
+// sequence is taken as it is.
+pub fn parse_all(b: Vec[u8], mut events: Vec[Event], flush: bool): i64 {
+  var i: i64 = 0
+  while i < b.len {
+    match parse(b, i, flush) {
+      Parsed.Done(e, n) => {
+        events.push(e)
+        i += n
+      }
+      Parsed.Skip(n) => i += n
+      Parsed.Incomplete => return i
+    }
+  }
+  return i
+}
+
+fn parse(b: Vec[u8], i: i64, flush: bool): Parsed {
+  let c = b[i]
+  if c == ESC {
+    return parse_esc(b, i, flush)
+  }
+  return parse_plain(b, i, flush)
+}
+
+// A byte or a UTF-8 character that is not part of an escape sequence.
+fn parse_plain(b: Vec[u8], i: i64, flush: bool): Parsed {
+  let c = b[i]
+  if c == '\r' || c == '\n' {
+    return Parsed.Done(key(Key.Enter), 1)
+  }
+  if c == '\t' {
+    return Parsed.Done(key(Key.Tab), 1)
+  }
+  if c == 0x7F || c == 0x08 {
+    return Parsed.Done(key(Key.Backspace), 1)
+  }
+  if c == 0 {
+    return Parsed.Done(ctrl(' '), 1)
+  }
+  if c < 27 {
+    return Parsed.Done(ctrl(('a' + c - 1) as u32), 1)
+  }
+  if c < 0x20 {
+    return Parsed.Done(ctrl(('4' + c - 28) as u32), 1)
+  }
+  let d = decode(b, i)
+  if d.len == 0 {
+    if flush {
+      return Parsed.Done(key(Key.Char(REPLACEMENT)), b.len - i)
+    }
+    return Parsed.Incomplete
+  }
+  return Parsed.Done(key(Key.Char(d.cp)), d.len)
+}
+
+fn parse_esc(b: Vec[u8], i: i64, flush: bool): Parsed {
+  if i + 1 >= b.len {
+    if flush {
+      return Parsed.Done(key(Key.Esc), 1)
+    }
+    return Parsed.Incomplete
+  }
+  let c = b[i + 1]
+  if c == '[' {
+    return parse_csi(b, i, flush)
+  }
+  if c == 'O' {
+    if i + 2 >= b.len {
+      if flush {
+        return Parsed.Done(alt(key(Key.Char('O'))), 2)
+      }
+      return Parsed.Incomplete
+    }
+    return match final_key(b[i + 2], 1) {
+      Option.Some(e) => Parsed.Done(e, 3)
+      Option.None => Parsed.Skip(3)
+    }
+  }
+  if c == ESC {
+    return Parsed.Done(key(Key.Esc), 1)
+  }
+  // ESC before a key is that key with alt.
+  return match parse_plain(b, i + 1, flush) {
+    Parsed.Done(e, n) => Parsed.Done(alt(e), n + 1)
+    Parsed.Skip(n) => Parsed.Skip(n + 1)
+    Parsed.Incomplete => Parsed.Incomplete
+  }
+}
+
+fn alt(e: Event): Event {
+  return match e {
+    Event.Key(k) => {
+      var k2 = k
+      k2.alt = true
+      Event.Key(k2)
+    }
+    _ => e
+  }
+}
+
+// A control sequence: ESC `[`, parameter bytes, then a final byte from `@`
+// to `~`.
+fn parse_csi(b: Vec[u8], i: i64, flush: bool): Parsed {
+  var j = i + 2
+  while j < b.len && (b[j] < 0x40 || b[j] > 0x7E) {
+    j += 1
+  }
+  if j >= b.len {
+    if flush {
+      return Parsed.Done(alt(key(Key.Char('['))), 2)
+    }
+    return Parsed.Incomplete
+  }
+  let fin = b[j]
+  let n = j + 1 - i
+  if i + 2 < j && b[i + 2] == '<' {
+    return match mouse(params(b, i + 3, j), fin) {
+      Option.Some(e) => Parsed.Done(e, n)
+      Option.None => Parsed.Skip(n)
+    }
+  }
+  let ps = params(b, i + 2, j)
+  if fin == '~' {
+    let first = if ps.len > 0 { ps[0] } else { 0 }
+    if first == 200 {
+      return paste(b, j + 1, i, flush)
+    }
+    let mods = if ps.len > 1 { ps[1] } else { 1 }
+    return match tilde_key(first) {
+      Option.Some(k) => Parsed.Done(key_mods(k, mods), n)
+      Option.None => Parsed.Skip(n)
+    }
+  }
+  if fin == 'Z' {
+    return Parsed.Done(key(Key.BackTab), n)
+  }
+  let mods = if ps.len > 1 { ps[1] } else { 1 }
+  return match final_key(fin, mods) {
+    Option.Some(e) => Parsed.Done(e, n)
+    Option.None => Parsed.Skip(n)
+  }
+}
+
+// The numbers between `;` in `b[start..end]`. A missing one is 0.
+fn params(b: Vec[u8], start: i64, end: i64): Vec[i64] {
+  var out: Vec[i64] = []
+  var n: i64 = 0
+  var k = start
+  while k < end {
+    let c = b[k]
+    if c == ';' {
+      out.push(n)
+      n = 0
+    } else if c >= '0' && c <= '9' && n < 100000 {
+      n = n * 10 + (c - '0') as i64
+    }
+    k += 1
+  }
+  out.push(n)
+  return out
+}
+
+// The keys that end in a letter: arrows, Home, End, and F1 to F4.
+fn final_key(fin: u8, mods: i64): Option[Event] {
+  let k = match fin {
+    'A' => Key.Up
+    'B' => Key.Down
+    'C' => Key.Right
+    'D' => Key.Left
+    'H' => Key.Home
+    'F' => Key.End
+    'P' => Key.F(1)
+    'Q' => Key.F(2)
+    'R' => Key.F(3)
+    'S' => Key.F(4)
+    _ => return Option.None
+  }
+  return Option.Some(key_mods(k, mods))
+}
+
+// The keys sent as ESC `[` number `~`.
+fn tilde_key(n: i64): Option[Key] {
+  let k = match n {
+    1 | 7 => Key.Home
+    2 => Key.Insert
+    3 => Key.Delete
+    4 | 8 => Key.End
+    5 => Key.PageUp
+    6 => Key.PageDown
+    11 => Key.F(1)
+    12 => Key.F(2)
+    13 => Key.F(3)
+    14 => Key.F(4)
+    15 => Key.F(5)
+    17 => Key.F(6)
+    18 => Key.F(7)
+    19 => Key.F(8)
+    20 => Key.F(9)
+    21 => Key.F(10)
+    23 => Key.F(11)
+    24 => Key.F(12)
+    _ => return Option.None
+  }
+  return Option.Some(k)
+}
+
+// An SGR mouse report, ESC `[<` button `;` x `;` y, then `M` for a press
+// or `m` for a release.
+fn mouse(ps: Vec[i64], fin: u8): Option[Event] {
+  if ps.len != 3 || (fin != 'M' && fin != 'm') {
+    return Option.None
+  }
+  let code = ps[0]
+  let button = (code & 3) as u8
+  let kind = if code & 64 != 0 {
+    if button == 0 { MouseKind.ScrollUp } else { MouseKind.ScrollDown }
+  } else if code & 32 != 0 {
+    if button == 3 { MouseKind.Move } else { MouseKind.Drag(button) }
+  } else if fin == 'm' {
+    MouseKind.Release(button)
+  } else {
+    MouseKind.Press(button)
+  }
+  return Option.Some(
+    Event.Mouse(
+      MouseEvent {
+        kind: kind,
+        x: ps[1] - 1,
+        y: ps[2] - 1,
+        shift: code & 4 != 0,
+        alt: code & 8 != 0,
+        ctrl: code & 16 != 0,
+      },
+    ),
+  )
+}
+
+// Bracketed paste: the text from `from` up to ESC `[201~`. `start` is where
+// the opening sequence began.
+fn paste(b: Vec[u8], from: i64, start: i64, flush: bool): Parsed {
+  var k = from
+  while k + 5 < b.len {
+    if b[k] == ESC && b[k + 1] == '[' && b[k + 2] == '2' && b[k + 3] == '0' && b[k + 4] == '1' && b[k + 5] == '~' {
+      return Parsed.Done(Event.Paste(lossy(b.slice(from, k))), k + 6 - start)
+    }
+    k += 1
+  }
+  if flush {
+    return Parsed.Done(Event.Paste(lossy(b.slice(from, b.len))), b.len - start)
+  }
+  return Parsed.Incomplete
+}

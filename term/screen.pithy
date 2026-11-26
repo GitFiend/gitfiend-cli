@@ -1,0 +1,262 @@
+// A grid of styled cells, and the escape sequences that turn one grid into
+// another on the terminal.
+
+pub enum Color {
+  Default
+  Index(u8)
+  Rgb(u8, u8, u8)
+}
+
+pub struct Style {
+  pub fg: Color
+  pub bg: Color
+  pub bold: bool
+  pub dim: bool
+  pub italic: bool
+  pub underline: bool
+  pub reverse: bool
+}
+
+pub const PLAIN = Style {
+  fg: Color.Default,
+  bg: Color.Default,
+  bold: false,
+  dim: false,
+  italic: false,
+  underline: false,
+  reverse: false,
+}
+
+pub fn rgb(r: u8, g: u8, b: u8): Color {
+  return Color.Rgb(r, g, b)
+}
+
+// A plain style with a foreground colour.
+pub fn fg(c: Color): Style {
+  var s = PLAIN
+  s.fg = c
+  return s
+}
+
+pub fn with_bg(s: Style, c: Color): Style {
+  var t = s
+  t.bg = c
+  return t
+}
+
+pub fn with_bold(s: Style): Style {
+  var t = s
+  t.bold = true
+  return t
+}
+
+pub fn with_reverse(s: Style): Style {
+  var t = s
+  t.reverse = true
+  return t
+}
+
+// One cell. `ch` is a code point, or 0 for the right half of a character
+// two columns wide, whose left half is the cell before.
+pub struct Cell {
+  pub ch: u32
+  pub style: Style
+}
+
+const BLANK = Cell { ch: ' ', style: PLAIN }
+
+pub struct Buffer {
+  pub width: i64
+  pub height: i64
+  cells: Vec[Cell]
+}
+
+pub fn buffer(width: i64, height: i64): Buffer {
+  return Buffer { width: width, height: height, cells: [BLANK; width * height] }
+}
+
+// Fills the buffer with blank cells.
+pub fn clear(mut b: Buffer) {
+  for mut c of b.cells {
+    c = BLANK
+  }
+}
+
+pub fn cell(b: Buffer, x: i64, y: i64): Cell {
+  return b.cells[y * b.width + x]
+}
+
+// Fills a rectangle with spaces in a style. Parts outside the buffer are
+// left out.
+pub fn fill(mut b: Buffer, x: i64, y: i64, w: i64, h: i64, style: Style) {
+  let x0 = max(x, 0)
+  let y0 = max(y, 0)
+  let x1 = min(x + w, b.width)
+  let y1 = min(y + h, b.height)
+  var row = y0
+  while row < y1 {
+    var col = x0
+    while col < x1 {
+      b.cells[row * b.width + col] = Cell { ch: ' ', style: style }
+      col += 1
+    }
+    row += 1
+  }
+}
+
+// Writes text from column `x` of row `y`, stopping before column `end` or
+// the edge of the buffer, and returns the column after the last one
+// written. A character two columns wide that does not fit is left out, and
+// marks that combine with the character before are dropped. Control
+// characters show as `·`.
+pub fn put(mut b: Buffer, x: i64, y: i64, end: i64, text: String, style: Style): i64 {
+  if y < 0 || y >= b.height {
+    return x
+  }
+  let stop = min(end, b.width)
+  let bytes = text as Vec[u8]
+  var col = x
+  var i: i64 = 0
+  while i < bytes.len && col < stop {
+    let d = decode(bytes, i)
+    i += max(d.len, 1)
+    var ch = d.cp
+    if ch < 0x20 || ch == 0x7F {
+      ch = 0xB7
+    }
+    let w = width(ch)
+    if w == 0 {
+      continue
+    }
+    if col + w > stop {
+      break
+    }
+    if col >= 0 {
+      set(mut b, col, y, Cell { ch: ch, style: style })
+      if w == 2 {
+        set(mut b, col + 1, y, Cell { ch: 0, style: style })
+      }
+    }
+    col += w
+  }
+  return col
+}
+
+// Stores one cell, first blanking the other half of any wide character it
+// cuts in two.
+fn set(mut b: Buffer, x: i64, y: i64, c: Cell) {
+  let i = y * b.width + x
+  let old = b.cells[i]
+  if old.ch == 0 && x > 0 {
+    b.cells[i - 1].ch = ' '
+  } else if x + 1 < b.width && b.cells[i + 1].ch == 0 && c.ch != 0 {
+    b.cells[i + 1].ch = ' '
+  }
+  b.cells[i] = c
+}
+
+fn min(a: i64, b: i64): i64 {
+  return if a < b { a } else { b }
+}
+
+fn max(a: i64, b: i64): i64 {
+  return if a > b { a } else { b }
+}
+
+// Appends what turns `prev`, the grid the terminal shows, into `next`. A
+// `prev` of another size counts as unknown, and the whole screen is drawn.
+pub fn render(prev: Buffer, next: Buffer, mut out: Vec[u8]) {
+  let full = prev.width != next.width || prev.height != next.height
+  // Synchronized output: the terminal shows the frame all at once.
+  out.csi("?2026h")
+  if full {
+    out.csi("0m")
+    out.csi("2J")
+  }
+  var style = PLAIN
+  var styled = false
+  var cx: i64 = -1
+  var cy: i64 = -1
+  var y: i64 = 0
+  while y < next.height {
+    var x: i64 = 0
+    while x < next.width {
+      let i = y * next.width + x
+      let c = next.cells[i]
+      if c.ch == 0 || (!full && c == prev.cells[i]) {
+        x += 1
+        continue
+      }
+      if cx != x || cy != y {
+        out.csi((y + 1).str() + ";" + (x + 1).str() + "H")
+        cx = x
+        cy = y
+      }
+      if !styled || c.style != style {
+        sgr(mut out, c.style)
+        style = c.style
+        styled = true
+      }
+      encode(mut out, c.ch)
+      let w = width(c.ch)
+      cx += w
+      x += w
+    }
+    y += 1
+  }
+  out.csi("0m")
+  out.csi("?2026l")
+}
+
+// Appends the escape sequence that sets a style from scratch.
+fn sgr(mut out: Vec[u8], s: Style) {
+  out.csi("0")
+  if s.bold {
+    out.add(";1")
+  }
+  if s.dim {
+    out.add(";2")
+  }
+  if s.italic {
+    out.add(";3")
+  }
+  if s.underline {
+    out.add(";4")
+  }
+  if s.reverse {
+    out.add(";7")
+  }
+  colour(mut out, s.fg, 30)
+  colour(mut out, s.bg, 40)
+  out.push('m')
+}
+
+fn colour(mut out: Vec[u8], c: Color, base: i64) {
+  match c {
+    Color.Default => {}
+    Color.Index(n) => {
+      if n < 8 {
+        out.add(";" + (base + n as i64).str())
+      } else {
+        out.add(";" + (base + 8).str() + ";5;" + n.str())
+      }
+    }
+    Color.Rgb(r, g, b) => out.add(";" + (base + 8).str() + ";2;" + r.str() + ";" + g.str() + ";" + b.str())
+  }
+}
+
+// Appends the bytes of a `String`.
+pub fn add(mut out: Vec[u8], s: String) {
+  for b of s {
+    out.push(b)
+  }
+}
+
+// Appends a control sequence: ESC, `[`, then `s`.
+pub fn csi(mut out: Vec[u8], s: String) {
+  out.push(ESC)
+  out.push('[')
+  out.add(s)
+}
+
+pub const ESC: u8 = 27
