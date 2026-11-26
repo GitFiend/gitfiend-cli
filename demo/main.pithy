@@ -4,7 +4,7 @@
 //   pithy run demo
 //
 // j, k, the arrows, Page Up and Down, Home, End and the mouse wheel move;
-// a click selects; q or Ctrl+C quits.
+// a click selects; q or Ctrl+C quits, and ! traps on purpose.
 
 import "os"
 import "gitfiend/term" {
@@ -79,6 +79,7 @@ fn handle(mut s: State, e: Event, page: i64) {
 fn key(mut s: State, k: KeyEvent, page: i64) {
   match k.key {
     Key.Char('q') => s.running = false
+    Key.Char('!') => s.last = s.items[s.items.len]   // traps, to check the terminal is given back
     Key.Char('c') if k.ctrl => s.running = false
     Key.Char('j') | Key.Down => move(mut s, 1)
     Key.Char('k') | Key.Up => move(mut s, -1)

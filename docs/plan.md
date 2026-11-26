@@ -62,9 +62,7 @@ Roughly in the order the app will hit them. They are fixed in Pithy as they come
 3. **`Vec[u8]` helpers:** split on a byte, find a byte, parse integers from bytes. Git parsing stays in bytes until display.
 4. **Code point decoding and display width** in `string`.
 5. **Directory listing and `stat`,** so that `.git` mtimes can decide when to refresh.
-6. **Found while building `term`:**
-   - **Traps skip all cleanup.** `pithy_trap` calls `_Exit`, so a trap leaves the terminal in raw mode on the alternate screen, and its message is printed to the alternate screen and lost. A hook the runtime calls before printing a trap (registered from C or Pithy) would fix it.
-   - **No escape for control characters in strings.** There is no `\x1b` or `\e`, so escape sequences are built byte by byte (`out.csi("?25l")`).
+6. **Found while building `term`, and fixed in Pithy:** a trap ran no cleanup, so it left the terminal raw and its message unseen (now a package's C side registers `pithy_on_trap`), and strings had no escape for ESC (now `\x1b`, up to `\x7f`).
 7. **Later:** callbacks (phase 5 step 5) and threads (phase 8). Neither blocks the first version.
 
 ## Layout
