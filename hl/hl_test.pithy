@@ -27,7 +27,6 @@ fn name(k: Kind): String {
 fn lang_of(path: String): Lang {
   let Option.Some(l) = for_path(path) else {
     assert(false)
-    return lang(specs()[0])
   }
   return l
 }

@@ -74,19 +74,16 @@ fn mods(k: Key, ctrl: bool, alt: bool, shift: bool): Event {
   let press = only("\x1b[<0;10;5M")
   let Event.Mouse(m) = press else {
     assert(false)
-    return
   }
   assert(m.kind == MouseKind.Press(0))
   assert_eq(m.x, 9)
   assert_eq(m.y, 4)
   let Event.Mouse(w) = only("\x1b[<65;1;1M") else {
     assert(false)
-    return
   }
   assert(w.kind == MouseKind.ScrollDown)
   let Event.Mouse(r) = only("\x1b[<2;3;3m") else {
     assert(false)
-    return
   }
   assert(r.kind == MouseKind.Release(2))
 }

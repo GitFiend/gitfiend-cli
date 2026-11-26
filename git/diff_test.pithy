@@ -120,13 +120,11 @@ fn lines(parts: Vec[String]): String {
     Result.Err(e) => {
       print(e)
       assert(false)
-      return
     }
   }
   let first = (out as String).split("\n")[0]
   let Result.Ok(shown) = run(".", ["show", "--format=%B%x00", "--patch", "-M", first]) else {
     assert(false)
-    return
   }
   let d = parse_show(shown)
   assert(d.message.starts_with("Add the plan"))

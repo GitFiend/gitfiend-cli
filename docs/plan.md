@@ -64,7 +64,7 @@ Roughly in the order the app will hit them. They are fixed in Pithy as they come
 5. **Directory listing and `stat`,** so that `.git` mtimes can decide when to refresh.
 6. **Found while building `term`, and fixed in Pithy:** a trap ran no cleanup, so it left the terminal raw and its message unseen (now a package's C side registers `pithy_on_trap`), and strings had no escape for ESC (now `\x1b`, up to `\x7f`).
 7. **Found in step 3, not fixed yet:** `()` is not a pattern, so `Result.Ok(()) =>` must be written `Result.Ok(_) =>`; there are no tuples, so a function giving two things needs a struct or two functions.
-8. **Found in step 5, not fixed yet:** `assert(false)` does not count as leaving a block, so a `let ... else` needs a `return` after it.
+8. **Found in step 5, fixed in Pithy:** `assert(false)` did not count as leaving a block, so a `let ... else` needed a `return` after it. Now a block also leaves through `assert(false)`, a call of a function that returns `never` (such as `os.exit`), and `while true` with no `break`; a line after one that leaves is an error.
 9. **Later:** callbacks (phase 5 step 5) and threads (phase 8). Neither blocks the first version.
 
 ## Layout

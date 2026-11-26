@@ -47,7 +47,6 @@ fn records(parts: Vec[String]): Vec[u8] {
 fn repo(): String {
   let Result.Ok(made) = os.run(["mktemp", "-d"], "") else {
     assert(false)
-    return ""
   }
   let dir = string.from_utf8_lossy(made.stdout).trim()
   git(dir, ["init", "-q", "-b", "main"])
@@ -81,14 +80,12 @@ fn git(dir: String, args: Vec[String]) {
 fn write(dir: String, name: String, text: String) {
   let Result.Ok(_) = os.write_file(dir + "/" + name, text) else {
     assert(false)
-    return
   }
 }
 
 fn status(dir: String): Status {
   let Result.Ok(out) = run(dir, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]) else {
     assert(false)
-    return parse_status([])
   }
   return parse_status(out)
 }
@@ -100,7 +97,6 @@ fn diff(dir: String, staged: bool): FileDiff {
   }
   let Result.Ok(out) = run(dir, args) else {
     assert(false)
-    return parse_diff("")[0]
   }
   return parse_diff(string.from_utf8_lossy(out))[0]
 }

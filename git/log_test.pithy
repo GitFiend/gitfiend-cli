@@ -10,7 +10,6 @@ fn record(fields: Vec[String]): String {
   let text = record(["abc", "p1 p2", "Ann", "ann@x.org", "1700000000", "HEAD -> refs/heads/main, tag: refs/tags/v1", "Merge it"])
   let Option.Some(c) = parse_commit(text) else {
     assert(false)
-    return
   }
   assert_eq(c.id, "abc")
   assert_eq(c.parents.len, 2)
@@ -26,7 +25,6 @@ fn record(fields: Vec[String]): String {
 @test fn a_root_commit_has_no_parents() {
   let Option.Some(c) = parse_commit(record(["abc", "", "A", "a@b", "1", "", "First"])) else {
     assert(false)
-    return
   }
   assert_eq(c.parents.len, 0)
   assert_eq(c.refs.len, 0)
@@ -35,7 +33,6 @@ fn record(fields: Vec[String]): String {
 @test fn a_subject_keeps_its_spaces_and_separators_of_other_kinds() {
   let Option.Some(c) = parse_commit(record(["a", "", "A", "a@b", "1", "", "fix: a, b -> c"])) else {
     assert(false)
-    return
   }
   assert_eq(c.subject, "fix: a, b -> c")
 }
@@ -86,7 +83,6 @@ fn record(fields: Vec[String]): String {
     Result.Err(e) => {
       print(e.message)
       assert(false)
-      return
     }
   }
   var commits: Vec[Commit] = []
@@ -112,7 +108,6 @@ fn record(fields: Vec[String]): String {
   }
   let Result.Err(message) = job.finish() else {
     assert(false)
-    return
   }
   assert(message.contains("not a git repository"))
 }

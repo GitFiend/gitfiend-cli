@@ -176,7 +176,6 @@ pub fn wait(mut t: Term, watch: Vec[i32], timeout_ms: i64): Option[Event] {
       t.events.push(Event.Ready(others))
     }
   }
-  return Option.None
 }
 
 fn take_events(mut t: Term, flush: bool) {
