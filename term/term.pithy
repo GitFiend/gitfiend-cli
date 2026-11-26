@@ -76,6 +76,23 @@ pub fn close(mut t: Term) {
   c_leave()
 }
 
+// Gives the terminal back for a while, to a program run with
+// `os.run_attached`, such as an editor.
+pub fn suspend(mut t: Term) {
+  c_leave()
+}
+
+// Takes the terminal over again after `suspend`. The next `present` draws
+// the whole screen, at the terminal's size now.
+pub fn resume(mut t: Term) {
+  c_enter()
+  let s = size()
+  t.frame = buffer(s.width, s.height)
+  t.front = buffer(0, 0)
+  t.pending = []
+  t.events = []
+}
+
 // The terminal's size, or 80 by 24 if it cannot be found.
 pub fn size(): Size {
   var cols: i32 = 0

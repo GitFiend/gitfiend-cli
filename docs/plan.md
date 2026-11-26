@@ -64,7 +64,8 @@ Roughly in the order the app will hit them. They are fixed in Pithy as they come
 5. **Directory listing and `stat`,** so that `.git` mtimes can decide when to refresh.
 6. **Found while building `term`, and fixed in Pithy:** a trap ran no cleanup, so it left the terminal raw and its message unseen (now a package's C side registers `pithy_on_trap`), and strings had no escape for ESC (now `\x1b`, up to `\x7f`).
 7. **Found in step 3, not fixed yet:** `()` is not a pattern, so `Result.Ok(()) =>` must be written `Result.Ok(_) =>`; there are no tuples, so a function giving two things needs a struct or two functions.
-8. **Later:** callbacks (phase 5 step 5) and threads (phase 8). Neither blocks the first version.
+8. **Found in step 5, not fixed yet:** `assert(false)` does not count as leaving a block, so a `let ... else` needs a `return` after it.
+9. **Later:** callbacks (phase 5 step 5) and threads (phase 8). Neither blocks the first version.
 
 ## Layout
 
@@ -85,6 +86,6 @@ One module, with packages:
    - [x] A test runner in Pithy (`pithy test`, `@test`, `assert`, `assert_eq`), and tests for `term`: `pithy test term`.
 3. [x] Process spawning and `from_utf8` in Pithy's std; a streaming `git log` list with a commit graph in box-drawing characters, ported from gitfiend3.
 4. [x] Commit diff view with the Stage A highlighter.
-5. [ ] Status view: stage and unstage files and hunks; commit through `$EDITOR`.
+5. [x] Status view: stage and unstage files and hunks; commit through `$EDITOR`.
 6. [ ] Branches and refs; fetch, push and rebase by handing the terminal to git.
 7. [ ] Measure. Bind libgit2 for slow queries, or add tree-sitter, only where clearly needed.

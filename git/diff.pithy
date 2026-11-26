@@ -33,6 +33,9 @@ pub enum FileStatus {
 }
 
 pub struct FileDiff {
+  // The lines from `diff --git` up to the first hunk, as git wrote them,
+  // which a patch of one hunk starts with.
+  pub header: Vec[String]
   pub old_path: String
   pub new_path: String
   pub status: FileStatus
@@ -84,6 +87,7 @@ pub fn parse_diff(text: String): Vec[FileDiff] {
       let p = diff_git_path(line.slice(11, line.len))
       files.push(
         FileDiff {
+          header: [line],
           old_path: p,
           new_path: p,
           status: FileStatus.Modified,
@@ -109,6 +113,9 @@ pub fn parse_diff(text: String): Vec[FileDiff] {
       continue
     }
     if !in_hunk {
+      if line.len > 0 {
+        files[last].header.push(line)
+      }
       header_line(mut files[last], line)
       continue
     }
@@ -225,4 +232,34 @@ pub fn unquote(s: String): String {
     i += 2
   }
   return string.from_utf8_lossy(out)
+}
+
+// The hunks of a file: the index of each `Hunk` line in `f.lines`.
+pub fn hunks(f: FileDiff): Vec[i64] {
+  var out: Vec[i64] = []
+  for i of 0..f.lines.len {
+    if f.lines[i].kind == LineKind.Hunk {
+      out.push(i)
+    }
+  }
+  return out
+}
+
+// A patch of one hunk of a file, the hunk whose `Hunk` line is at `at`, for
+// `git apply`.
+pub fn hunk_patch(f: FileDiff, at: i64): String {
+  var out = f.header.join("\n") + "\n"
+  var i = at
+  while i < f.lines.len && (i == at || f.lines[i].kind != LineKind.Hunk) {
+    let l = f.lines[i]
+    let prefix = match l.kind {
+      LineKind.Context => " "
+      LineKind.Added => "+"
+      LineKind.Removed => "-"
+      _ => ""
+    }
+    out += prefix + l.text + "\n"
+    i += 1
+  }
+  return out
 }

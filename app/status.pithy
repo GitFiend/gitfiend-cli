@@ -1,0 +1,472 @@
+// The status view: the working tree's changes, unstaged and staged, with
+// the diff of the file selected. Files and single hunks are staged and
+// unstaged here, and `c` commits through `git commit` and `$EDITOR`.
+
+import "string"
+import "gitfiend/git"
+import "gitfiend/term" { Color, Key, KeyEvent, MouseKind, Style, fg, with_bg, with_bold, with_reverse }
+
+// What the status view asks the application to do.
+enum Action {
+  Nothing
+  Close
+  Commit
+}
+
+// A row of the list: a section's heading, or a file of a section.
+struct Row {
+  heading: String
+  staged: bool
+  entry: i64
+}
+
+struct StatusView {
+  open: bool
+  repo: String
+  job: Option[git.Job]
+  status: git.Status
+  rows: Vec[Row]
+  selected: i64
+  diff_job: Option[git.Job]
+  // Whether the diff of the selected file is loaded, and it.
+  has_file: bool
+  file: git.FileDiff
+  lines: Vec[ViewLine]
+  scroll: i64
+  // Keys go to the diff, to pick and stage hunks, rather than the list.
+  in_diff: bool
+  hunk: i64
+  message: String
+  // After a reload, select this file again if it is still there, or else
+  // the row at the same place.
+  keep_path: String
+  keep_staged: bool
+}
+
+fn closed_status(): StatusView {
+  return StatusView {
+    open: false,
+    repo: "",
+    job: Option.None,
+    status: git.Status { branch: "", upstream: "", ahead: 0, behind: 0, entries: [] },
+    rows: [],
+    selected: 0,
+    diff_job: Option.None,
+    has_file: false,
+    file: git.parse_diff("diff --git a/x b/x")[0],
+    lines: [],
+    scroll: 0,
+    in_diff: false,
+    hunk: 0,
+    message: "",
+    keep_path: "",
+    keep_staged: false,
+  }
+}
+
+fn open_status(repo: String): StatusView {
+  var v = closed_status()
+  v.open = true
+  v.repo = repo
+  reload(mut v)
+  return v
+}
+
+// Loads the status again, as after a change.
+fn reload(mut v: StatusView) {
+  match v.job {
+    Option.Some(j) => j.cancel()
+    Option.None => {}
+  }
+  match git.start_status(v.repo) {
+    Result.Ok(j) => v.job = Option.Some(j)
+    Result.Err(e) => v.message = "cannot run git: " + e.message
+  }
+}
+
+fn status_fds(v: StatusView): Vec[i32] {
+  var fds: Vec[i32] = []
+  match v.job {
+    Option.Some(j) => fds = j.fds()
+    Option.None => {}
+  }
+  match v.diff_job {
+    Option.Some(j) => {
+      for fd of j.fds() {
+        fds.push(fd)
+      }
+    }
+    Option.None => {}
+  }
+  return fds
+}
+
+// Reads what the status and diff jobs have written.
+fn status_load(mut v: StatusView) {
+  var status_done = false
+  match mut v.job {
+    Option.Some(j) => {
+      j.pump()
+      status_done = j.done()
+    }
+    Option.None => {}
+  }
+  if status_done {
+    let Option.Some(j) = v.job else { return }
+    v.job = Option.None
+    match j.finish() {
+      Result.Ok(out) => {
+        v.status = git.parse_status(out)
+        build_rows(mut v)
+      }
+      Result.Err(message) => v.message = message
+    }
+  }
+  var diff_done = false
+  match mut v.diff_job {
+    Option.Some(j) => {
+      j.pump()
+      diff_done = j.done()
+    }
+    Option.None => {}
+  }
+  if diff_done {
+    let Option.Some(j) = v.diff_job else { return }
+    v.diff_job = Option.None
+    match j.finish_diff() {
+      Result.Ok(out) => {
+        let files = git.parse_diff(string.from_utf8_lossy(out))
+        v.has_file = files.len > 0
+        if v.has_file {
+          v.file = files[0]
+          v.lines = view_lines(v.file)
+        }
+        v.hunk = clamp(v.hunk, 0, hunk_count(v) - 1)
+        show_hunk(mut v)
+      }
+      Result.Err(message) => v.message = message
+    }
+  }
+}
+
+fn build_rows(mut v: StatusView) {
+  let old = v.selected
+  var rows: Vec[Row] = []
+  var unstaged: Vec[Row] = []
+  var staged: Vec[Row] = []
+  for i of 0..v.status.entries.len {
+    let e = v.status.entries[i]
+    if e.has_unstaged() {
+      unstaged.push(Row { heading: "", staged: false, entry: i })
+    }
+    if e.has_staged() {
+      staged.push(Row { heading: "", staged: true, entry: i })
+    }
+  }
+  if unstaged.len > 0 {
+    rows.push(Row { heading: "Unstaged (" + unstaged.len.str() + ")", staged: false, entry: -1 })
+    for r of unstaged {
+      rows.push(r)
+    }
+  }
+  if staged.len > 0 {
+    rows.push(Row { heading: "Staged (" + staged.len.str() + ")", staged: true, entry: -1 })
+    for r of staged {
+      rows.push(r)
+    }
+  }
+  v.rows = rows
+  // The same file in the same section, or else the row at the same place.
+  var found = -1
+  for i of 0..rows.len {
+    let r = rows[i]
+    if r.entry >= 0 && r.staged == v.keep_staged && v.status.entries[r.entry].path == v.keep_path {
+      found = i
+    }
+  }
+  v.selected = if found >= 0 { found } else { old }
+  select_row(mut v, 0)
+}
+
+// Moves the selection by `by` rows, past headings, and loads the diff of the
+// file it lands on.
+fn select_row(mut v: StatusView, by: i64) {
+  if v.rows.len == 0 {
+    v.has_file = false
+    v.lines = []
+    return
+  }
+  var i = clamp(v.selected + by, 0, v.rows.len - 1)
+  let step = if by < 0 { -1 } else { 1 }
+  while i >= 0 && i < v.rows.len && v.rows[i].entry < 0 {
+    i += step
+  }
+  if i < 0 || i >= v.rows.len {
+    // Past a heading at an end: go the other way.
+    i = clamp(v.selected, 0, v.rows.len - 1)
+    while i < v.rows.len && v.rows[i].entry < 0 {
+      i += 1
+    }
+  }
+  let changed = i != v.selected || !v.has_file
+  v.selected = i
+  let r = v.rows[i]
+  v.keep_path = v.status.entries[r.entry].path
+  v.keep_staged = r.staged
+  if changed || by == 0 {
+    load_diff(mut v)
+  }
+}
+
+fn load_diff(mut v: StatusView) {
+  match v.diff_job {
+    Option.Some(j) => j.cancel()
+    Option.None => {}
+  }
+  v.diff_job = Option.None
+  let r = v.rows[v.selected]
+  match git.start_file_diff(v.repo, v.status.entries[r.entry], r.staged) {
+    Result.Ok(j) => v.diff_job = Option.Some(j)
+    Result.Err(e) => v.message = "cannot run git: " + e.message
+  }
+}
+
+fn selected_entry(v: StatusView): Option[git.Entry] {
+  if v.selected >= v.rows.len || v.rows[v.selected].entry < 0 {
+    return Option.None
+  }
+  return Option.Some(v.status.entries[v.rows[v.selected].entry])
+}
+
+fn hunk_count(v: StatusView): i64 {
+  return if v.has_file { v.file.hunks().len } else { 0 }
+}
+
+// Scrolls so that the selected hunk starts near the top.
+fn show_hunk(mut v: StatusView) {
+  if !v.in_diff || hunk_count(v) == 0 {
+    return
+  }
+  v.scroll = clamp(v.file.hunks()[v.hunk] - 2, 0, v.lines.len)
+}
+
+// ---- actions ----
+
+fn act(mut v: StatusView, result: Result[(), String]) {
+  match result {
+    Result.Ok(_) => v.message = ""
+    Result.Err(e) => v.message = e
+  }
+  reload(mut v)
+}
+
+// Stages the selected file's changes, or unstages them in the staged
+// section.
+fn toggle_file(mut v: StatusView) {
+  let Option.Some(e) = selected_entry(v) else { return }
+  let staged = v.rows[v.selected].staged
+  // Stay at this place in the list, so that files can be staged one after
+  // another.
+  v.keep_path = ""
+  act(mut v, if staged { git.unstage_file(v.repo, e) } else { git.stage_file(v.repo, e) })
+}
+
+// Stages or unstages the selected hunk. A new, deleted or untracked file is
+// staged whole, since its hunk cannot be applied alone.
+fn toggle_hunk(mut v: StatusView) {
+  let Option.Some(e) = selected_entry(v) else { return }
+  let staged = v.rows[v.selected].staged
+  let whole = e.kind != git.EntryKind.Changed || v.file.status != git.FileStatus.Modified || hunk_count(v) <= 1
+  if whole {
+    v.keep_path = ""
+    v.in_diff = false
+    act(mut v, if staged { git.unstage_file(v.repo, e) } else { git.stage_file(v.repo, e) })
+    return
+  }
+  act(mut v, git.apply_hunk(v.repo, v.file, v.file.hunks()[v.hunk], staged))
+}
+
+fn status_key(mut v: StatusView, k: KeyEvent, page: i64): Action {
+  match k.key {
+    Key.Char('c') => return Action.Commit
+    Key.Char('r') => reload(mut v)
+    Key.Char('J') => scroll_status(mut v, 1, page)
+    Key.Char('K') => scroll_status(mut v, -1, page)
+    Key.PageDown => scroll_status(mut v, page - 1, page)
+    Key.PageUp => scroll_status(mut v, 1 - page, page)
+    _ => return if v.in_diff { diff_key(mut v, k) } else { list_key(mut v, k) }
+  }
+  return Action.Nothing
+}
+
+fn list_key(mut v: StatusView, k: KeyEvent): Action {
+  match k.key {
+    Key.Char('q') | Key.Char('h') | Key.Esc | Key.Left => return Action.Close
+    Key.Char('j') | Key.Down => select_row(mut v, 1)
+    Key.Char('k') | Key.Up => select_row(mut v, -1)
+    Key.Char(' ') | Key.Enter => toggle_file(mut v)
+    Key.Char('a') => act(mut v, git.stage_all(v.repo))
+    Key.Char('u') => act(mut v, git.unstage_all(v.repo))
+    Key.Tab | Key.Char('l') | Key.Right => {
+      if hunk_count(v) > 0 {
+        v.in_diff = true
+        v.hunk = 0
+        show_hunk(mut v)
+      }
+    }
+    _ => {}
+  }
+  return Action.Nothing
+}
+
+fn diff_key(mut v: StatusView, k: KeyEvent): Action {
+  match k.key {
+    Key.Esc | Key.Tab | Key.Char('h') | Key.Left | Key.Char('q') => v.in_diff = false
+    Key.Char('j') | Key.Down => {
+      v.hunk = clamp(v.hunk + 1, 0, hunk_count(v) - 1)
+      show_hunk(mut v)
+    }
+    Key.Char('k') | Key.Up => {
+      v.hunk = clamp(v.hunk - 1, 0, hunk_count(v) - 1)
+      show_hunk(mut v)
+    }
+    Key.Char(' ') | Key.Enter => toggle_hunk(mut v)
+    _ => {}
+  }
+  return Action.Nothing
+}
+
+fn status_mouse(mut v: StatusView, kind: MouseKind, x: i64, y: i64, list_w: i64, page: i64) {
+  match kind {
+    MouseKind.ScrollUp => {
+      if x < list_w {
+        select_row(mut v, -1)
+      } else {
+        scroll_status(mut v, -3, page)
+      }
+    }
+    MouseKind.ScrollDown => {
+      if x < list_w {
+        select_row(mut v, 1)
+      } else {
+        scroll_status(mut v, 3, page)
+      }
+    }
+    MouseKind.Press(0) => {
+      if x < list_w && y >= 1 && y - 1 < v.rows.len && v.rows[y - 1].entry >= 0 {
+        v.in_diff = false
+        select_row(mut v, y - 1 - v.selected)
+      }
+    }
+    _ => {}
+  }
+}
+
+fn scroll_status(mut v: StatusView, by: i64, page: i64) {
+  v.scroll = clamp(v.scroll + by, 0, v.lines.len - page)
+}
+
+// ---- drawing ----
+
+fn draw_status(mut b: term.Buffer, v: StatusView) {
+  b.clear()
+  let w = b.width
+  let h = b.height
+  let bar = with_bg(fg(TEXT), BAR)
+  b.fill(0, 0, w, 1, bar)
+  var x = b.put(1, 0, w, "Changes", with_bold(bar))
+  let s = v.status
+  let on = if s.branch.len > 0 { "on " + s.branch } else { "HEAD detached" }
+  x = b.put(x + 2, 0, w, on, with_bg(fg(BRANCH), BAR))
+  if s.upstream.len > 0 {
+    var sync = " " + s.upstream
+    if s.ahead > 0 {
+      sync += " ↑" + s.ahead.str()
+    }
+    if s.behind > 0 {
+      sync += " ↓" + s.behind.str()
+    }
+    b.put(x, 0, w, sync, with_bg(fg(DIM), BAR))
+  }
+
+  let lw = list_width(w)
+  let body_h = h - 2
+  for y of 1..h - 1 {
+    b.put(lw, y, lw + 1, "│", fg(DIM))
+  }
+  if v.rows.len == 0 && v.job == Option.None {
+    b.put(2, 2, lw, "Nothing to commit", fg(DIM))
+  }
+  for row of 0..body_h {
+    if row >= v.rows.len {
+      break
+    }
+    draw_status_row(mut b, v, row, lw)
+  }
+
+  if v.has_file {
+    if v.file.binary {
+      b.put(lw + 2, 1, w, "Binary file", fg(DIM))
+    }
+    let hunk_at = if v.in_diff && hunk_count(v) > 0 { v.file.hunks()[v.hunk] } else { -1 }
+    var in_hunk = false
+    for i of 0..v.scroll + body_h {
+      if i >= v.lines.len {
+        break
+      }
+      let l = v.lines[i]
+      if l.kind == git.LineKind.Hunk {
+        in_hunk = i == hunk_at
+      }
+      if i < v.scroll {
+        continue
+      }
+      let y = i - v.scroll + 1
+      draw_line(mut b, l, lw + 1, y)
+      if in_hunk {
+        b.put(lw + 1, y, lw + 2, "▌", fg(TAG))
+      }
+    }
+  }
+
+  b.fill(0, h - 1, w, 1, bar)
+  if v.message.len > 0 {
+    b.put(1, h - 1, w, v.message, with_bg(fg(ERROR), BAR))
+  } else if v.in_diff {
+    b.put(1, h - 1, w, "space stage/unstage hunk · j/k hunk · tab files · c commit", with_bg(fg(DIM), BAR))
+  } else {
+    b.put(1, h - 1, w, "space stage/unstage · a stage all · u unstage all · tab hunks · c commit · esc back", with_bg(fg(DIM), BAR))
+  }
+}
+
+fn draw_status_row(mut b: term.Buffer, v: StatusView, row: i64, lw: i64) {
+  let y = row + 1
+  let r = v.rows[row]
+  if r.entry < 0 {
+    b.put(1, y, lw, r.heading, with_bold(fg(DIM)))
+    return
+  }
+  var base = fg(TEXT)
+  if row == v.selected {
+    base = with_bg(base, if v.in_diff { BAR } else { SELECTED })
+    b.fill(0, y, lw, 1, base)
+  }
+  let e = v.status.entries[r.entry]
+  let letter = if e.kind == git.EntryKind.Untracked { '?' } else if r.staged { e.staged } else { e.unstaged }
+  b.put(2, y, 3, term.char_str(letter as u32), with_fg(base, letter_colour(letter)))
+  var path = e.path
+  if e.kind == git.EntryKind.Renamed && r.staged {
+    path = e.orig_path + " → " + e.path
+  }
+  b.put(4, y, lw, short_path(path, lw - 5), base)
+}
+
+fn letter_colour(c: u8): Color {
+  return match c {
+    'A' | '?' => BRANCH
+    'D' => ERROR
+    'U' => ERROR
+    'M' => TAG
+    _ => REMOTE
+  }
+}

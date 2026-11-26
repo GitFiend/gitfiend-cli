@@ -164,3 +164,8 @@ pub fn parse_refs(text: String): Vec[Ref] {
   }
   return out
 }
+
+// Stops loading, as when the log is loaded again.
+pub fn cancel(j: LogJob) {
+  j.job.cancel()
+}

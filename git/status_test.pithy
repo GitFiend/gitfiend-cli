@@ -1,0 +1,161 @@
+// The status, and staging and unstaging, in a repository made for each test.
+
+import "os"
+import "string"
+
+fn records(parts: Vec[String]): Vec[u8] {
+  return (parts.join("\x00") + "\x00") as Vec[u8]
+}
+
+@test fn parses_status() {
+  let s = parse_status(
+    records(
+      [
+        "# branch.oid abc",
+        "# branch.head main",
+        "# branch.upstream origin/main",
+        "# branch.ab +2 -1",
+        "1 .M N... 100644 100644 100644 aaa bbb src/a file.rs",
+        "1 A. N... 000000 100644 100644 000 ccc new.txt",
+        "2 R. N... 100644 100644 100644 ddd ddd R100 to.txt",
+        "from.txt",
+        "u UU N... 100644 100644 100644 100644 e1 e2 e3 both.txt",
+        "? untracked.txt",
+      ],
+    ),
+  )
+  assert_eq(s.branch, "main")
+  assert_eq(s.upstream, "origin/main")
+  assert_eq(s.ahead, 2)
+  assert_eq(s.behind, 1)
+  assert_eq(s.entries.len, 5)
+  let a = s.entries[0]
+  assert_eq(a.path, "src/a file.rs")
+  assert(!a.has_staged() && a.has_unstaged())
+  assert(s.entries[1].has_staged() && !s.entries[1].has_unstaged())
+  assert_eq(s.entries[2].path, "to.txt")
+  assert_eq(s.entries[2].orig_path, "from.txt")
+  assert(s.entries[3].kind == EntryKind.Unmerged && s.entries[3].has_unstaged() && !s.entries[3].has_staged())
+  assert(s.entries[4].kind == EntryKind.Untracked)
+}
+
+@test fn a_detached_head_has_no_branch() {
+  assert_eq(parse_status(records(["# branch.head (detached)"])).branch, "")
+}
+
+// A new repository with one commit of `a.txt`, ten numbered lines.
+fn repo(): String {
+  let Result.Ok(made) = os.run(["mktemp", "-d"], "") else {
+    assert(false)
+    return ""
+  }
+  let dir = string.from_utf8_lossy(made.stdout).trim()
+  git(dir, ["init", "-q", "-b", "main"])
+  git(dir, ["config", "user.name", "Test"])
+  git(dir, ["config", "user.email", "test@example.com"])
+  write(dir, "a.txt", numbered(""))
+  git(dir, ["add", "a.txt"])
+  git(dir, ["commit", "-q", "-m", "first"])
+  return dir
+}
+
+fn numbered(change: String): String {
+  var out = ""
+  for i of 1..11 {
+    out += if i == 1 && change.len > 0 { change } else if i == 10 && change.len > 0 { change } else { i.str() }
+    out += "\n"
+  }
+  return out
+}
+
+fn git(dir: String, args: Vec[String]) {
+  match run(dir, args) {
+    Result.Ok(_) => {}
+    Result.Err(e) => {
+      print(e)
+      assert(false)
+    }
+  }
+}
+
+fn write(dir: String, name: String, text: String) {
+  let Result.Ok(_) = os.write_file(dir + "/" + name, text) else {
+    assert(false)
+    return
+  }
+}
+
+fn status(dir: String): Status {
+  let Result.Ok(out) = run(dir, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]) else {
+    assert(false)
+    return parse_status([])
+  }
+  return parse_status(out)
+}
+
+fn diff(dir: String, staged: bool): FileDiff {
+  var args = ["diff", "-U1"]
+  if staged {
+    args.push("--cached")
+  }
+  let Result.Ok(out) = run(dir, args) else {
+    assert(false)
+    return parse_diff("")[0]
+  }
+  return parse_diff(string.from_utf8_lossy(out))[0]
+}
+
+fn cleanup(dir: String) {
+  let _ = os.run(["rm", "-rf", dir], "")
+}
+
+@test fn stages_and_unstages_files() {
+  let dir = repo()
+  write(dir, "a.txt", numbered("changed"))
+  write(dir, "b.txt", "new\n")
+  var s = status(dir)
+  assert_eq(s.branch, "main")
+  assert_eq(s.entries.len, 2)
+  assert(stage_file(dir, s.entries[1]) == Result.Ok(()))
+  s = status(dir)
+  let b = s.entries[1]
+  assert_eq(b.path, "b.txt")
+  assert(b.has_staged())
+  assert(unstage_file(dir, b) == Result.Ok(()))
+  assert(status(dir).entries[1].kind == EntryKind.Untracked)
+  assert(stage_all(dir) == Result.Ok(()))
+  assert(status(dir).entries[0].has_staged())
+  assert(unstage_all(dir) == Result.Ok(()))
+  assert(!status(dir).entries[0].has_staged())
+  cleanup(dir)
+}
+
+@test fn stages_and_unstages_one_hunk() {
+  let dir = repo()
+  // Lines 1 and 10 change: two hunks with one line of context.
+  write(dir, "a.txt", numbered("changed"))
+  let f = diff(dir, false)
+  let hs = f.hunks()
+  assert_eq(hs.len, 2)
+  assert(apply_hunk(dir, f, hs[1], false) == Result.Ok(()))
+  let staged = diff(dir, true)
+  assert_eq(staged.hunks().len, 1)
+  assert_eq(staged.lines[1].text, "9")
+  assert_eq(diff(dir, false).hunks().len, 1)
+  assert(apply_hunk(dir, staged, staged.hunks()[0], true) == Result.Ok(()))
+  assert_eq(diff(dir, false).hunks().len, 2)
+  cleanup(dir)
+}
+
+@test fn unstages_in_a_repository_with_no_commits() {
+  let Result.Ok(made) = os.run(["mktemp", "-d"], "") else { return }
+  let dir = string.from_utf8_lossy(made.stdout).trim()
+  git(dir, ["init", "-q"])
+  write(dir, "x.txt", "x\n")
+  assert(stage_all(dir) == Result.Ok(()))
+  let e = status(dir).entries[0]
+  assert(e.has_staged())
+  assert(unstage_file(dir, e) == Result.Ok(()))
+  assert(status(dir).entries[0].kind == EntryKind.Untracked)
+  cleanup(dir)
+}

@@ -81,6 +81,19 @@ pub fn finish(j: Job): Result[Vec[u8], String] {
   }
 }
 
+// Waits for a `git diff --no-index` to end, which ends with status 1 when
+// there are differences, as there always are for an untracked file.
+pub fn finish_diff(j: Job): Result[Vec[u8], String] {
+  return match os.wait(j.proc) {
+    Result.Ok(0) | Result.Ok(1) => Result.Ok(j.out)
+    Result.Ok(status) => {
+      let text = string.from_utf8_lossy(j.errors).trim()
+      Result.Err(if text.len > 0 { text } else { "git ended with status " + status.str() })
+    }
+    Result.Err(e) => Result.Err(e.message)
+  }
+}
+
 // Runs a job to its end, for tests and for commands too quick to show
 // progress for.
 pub fn run(repo: String, args: Vec[String]): Result[Vec[u8], String] {
@@ -93,4 +106,10 @@ pub fn run(repo: String, args: Vec[String]): Result[Vec[u8], String] {
     j.pump()
   }
   return j.finish()
+}
+
+// Stops a job whose output is no longer wanted.
+pub fn cancel(j: Job) {
+  os.kill(j.proc)
+  let _ = os.wait(j.proc)
 }
