@@ -156,6 +156,7 @@ fn describe(e: Event): String {
     Event.Mouse(m) => mouse_name(m.kind) + " at " + m.x.str() + "," + m.y.str()
     Event.Paste(p) => "paste of " + p.len.str() + " bytes"
     Event.Resize(w, h) => "resize to " + w.str() + "×" + h.str()
+    Event.Ready(_) => "ready"
   }
 }
 

@@ -37,9 +37,6 @@ pub struct Size {
 @name("gf_term_resize_fd") extern fn c_resize_fd(): i32
 @name("gf_term_drain") extern fn c_drain(fd: i32)
 @name("gf_term_size") extern fn c_size(mut cols: i32, mut rows: i32): i32
-@name("gf_term_poll") extern fn c_poll(fds: ptr[i32], n: i32, mut ready: ptr[u8], timeout_ms: i32): i32
-@name("gf_term_read") extern fn c_read(fd: i32, mut buf: ptr[u8], cap: i64): i64
-@name("gf_term_write") extern fn c_write(fd: i32, buf: ptr[u8], n: i64): i32
 @name("strerror") extern fn c_strerror(code: i32): ptr[u8]
 
 const STDIN: i32 = 0
@@ -90,7 +87,7 @@ pub fn size(): Size {
 }
 
 fn write(out: Vec[u8]) {
-  c_write(STDOUT, out, out.len)
+  let _ = os.write(STDOUT, out)
 }
 
 // Draws `t.frame` and makes it what the terminal shows. The next frame
@@ -106,16 +103,25 @@ pub fn present(mut t: Term) {
 // negative. Returns `None` when the time passes first. A resize also
 // resizes `t.frame`, and the next `present` draws the whole screen.
 pub fn next_event(mut t: Term, timeout_ms: i64): Option[Event] {
+  return wait(mut t, [], timeout_ms)
+}
+
+// Waits as `next_event` does, and also for any of the file descriptors in
+// `watch`, such as the pipes of a running process, to be ready to read. Those
+// that are come as one `Event.Ready`.
+pub fn wait(mut t: Term, watch: Vec[i32], timeout_ms: i64): Option[Event] {
   while true {
     if t.events.len > 0 {
       return Option.Some(t.events.remove(0))
     }
     let waiting = t.pending.len > 0
-    let wait = if waiting && (timeout_ms < 0 || timeout_ms > ESC_WAIT_MS) { ESC_WAIT_MS } else { timeout_ms }
-    let fds: Vec[i32] = [STDIN, t.resize_fd]
-    var ready: Vec[u8] = [0, 0]
-    let n = c_poll(fds, 2, mut ready, wait as i32)
-    if n <= 0 {
+    let ms = if waiting && (timeout_ms < 0 || timeout_ms > ESC_WAIT_MS) { ESC_WAIT_MS } else { timeout_ms }
+    var fds = [STDIN, t.resize_fd]
+    for fd of watch {
+      fds.push(fd)
+    }
+    let ready = os.poll(fds, ms)
+    if !ready.contains(true) {
       if waiting {
         // The rest of the sequence did not come: take what is there.
         take_events(mut t, true)
@@ -125,22 +131,32 @@ pub fn next_event(mut t: Term, timeout_ms: i64): Option[Event] {
       }
       return Option.None
     }
-    if ready[1] != 0 {
+    if ready[1] {
       c_drain(t.resize_fd)
       let s = size()
       t.frame = buffer(s.width, s.height)
       t.front = buffer(0, 0)
       t.events.push(Event.Resize(s.width, s.height))
     }
-    if ready[0] != 0 {
-      var buf: Vec[u8] = [0; 4096]
-      let got = c_read(STDIN, mut buf, buf.len)
-      if got > 0 {
-        for i of 0..got {
-          t.pending.push(buf[i])
+    if ready[0] {
+      match os.read(STDIN, 4096) {
+        Result.Ok(Option.Some(bytes)) => {
+          for b of bytes {
+            t.pending.push(b)
+          }
+          take_events(mut t, false)
         }
-        take_events(mut t, false)
+        _ => {}
       }
+    }
+    var others: Vec[i32] = []
+    for i of 2..fds.len {
+      if ready[i] {
+        others.push(fds[i])
+      }
+    }
+    if others.len > 0 {
+      t.events.push(Event.Ready(others))
     }
   }
   return Option.None

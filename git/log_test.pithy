@@ -1,0 +1,118 @@
+// Parsing what `git log` writes.
+
+import "os"
+
+fn record(fields: Vec[String]): String {
+  return fields.join("\x1f")
+}
+
+@test fn parses_a_commit() {
+  let text = record(["abc", "p1 p2", "Ann", "ann@x.org", "1700000000", "HEAD -> refs/heads/main, tag: refs/tags/v1", "Merge it"])
+  let Option.Some(c) = parse_commit(text) else {
+    assert(false)
+    return
+  }
+  assert_eq(c.id, "abc")
+  assert_eq(c.parents.len, 2)
+  assert_eq(c.parents[1], "p2")
+  assert_eq(c.author, "Ann")
+  assert_eq(c.time, 1700000000)
+  assert_eq(c.subject, "Merge it")
+  assert_eq(c.refs.len, 2)
+  assert(c.refs[0] == Ref { kind: RefKind.Branch, name: "main", head: true })
+  assert(c.refs[1] == Ref { kind: RefKind.Tag, name: "v1", head: false })
+}
+
+@test fn a_root_commit_has_no_parents() {
+  let Option.Some(c) = parse_commit(record(["abc", "", "A", "a@b", "1", "", "First"])) else {
+    assert(false)
+    return
+  }
+  assert_eq(c.parents.len, 0)
+  assert_eq(c.refs.len, 0)
+}
+
+@test fn a_subject_keeps_its_spaces_and_separators_of_other_kinds() {
+  let Option.Some(c) = parse_commit(record(["a", "", "A", "a@b", "1", "", "fix: a, b -> c"])) else {
+    assert(false)
+    return
+  }
+  assert_eq(c.subject, "fix: a, b -> c")
+}
+
+@test fn bad_records_are_skipped() {
+  assert(parse_commit("not a record") == Option.None)
+  assert(parse_commit(record(["a", "", "A", "a@b", "soon", "", "s"])) == Option.None)
+}
+
+@test fn refs() {
+  let refs = parse_refs("HEAD, refs/remotes/origin/HEAD, refs/remotes/origin/feature/x, refs/heads/feature/x")
+  assert_eq(refs.len, 3)
+  assert(refs[0] == Ref { kind: RefKind.Head, name: "HEAD", head: false })
+  assert(refs[1] == Ref { kind: RefKind.Remote, name: "origin/feature/x", head: false })
+  assert(refs[2] == Ref { kind: RefKind.Branch, name: "feature/x", head: false })
+}
+
+@test fn records_split_across_reads() {
+  let one = record(["a", "b", "A", "a@b", "1", "", "first"])
+  let two = record(["b", "", "A", "a@b", "2", "", "second"])
+  var commits: Vec[Commit] = []
+  let all = (one + "\x00\n" + two + "\x00") as Vec[u8]
+  var rest = parse_records(all.slice(0, 10), mut commits)
+  assert_eq(commits.len, 0)
+  for b of all.slice(10, all.len) {
+    rest.push(b)
+  }
+  rest = parse_records(rest, mut commits)
+  assert_eq(commits.len, 2)
+  assert_eq(commits[1].subject, "second")
+  assert_eq(rest.len, 0)
+}
+
+@test fn bytes_that_are_not_utf8_are_replaced() {
+  var b = record(["a", "", "A", "a@b", "1", "", "caf"]) as Vec[u8]
+  b.push(0xE9)
+  b.push(0)
+  var commits: Vec[Commit] = []
+  parse_records(b, mut commits)
+  assert_eq(commits[0].subject, "caf�")
+}
+
+// Runs git on this repository, which has at least the commit that added
+// this file's package.
+@test fn loads_this_repository() {
+  var job = match start_log(".", 5) {
+    Result.Ok(j) => j
+    Result.Err(e) => {
+      print(e.message)
+      assert(false)
+      return
+    }
+  }
+  var commits: Vec[Commit] = []
+  while !job.done() {
+    os.poll(job.fds(), 5000)
+    job.pump(mut commits)
+  }
+  assert(job.finish() == Result.Ok(()))
+  assert(commits.len > 0)
+  assert(commits.len <= 5)
+  assert_eq(commits[0].id.len, 40)
+}
+
+@test fn a_directory_that_is_not_a_repository_is_an_error() {
+  var job = match start_log("/", 5) {
+    Result.Ok(j) => j
+    Result.Err(_) => return
+  }
+  var commits: Vec[Commit] = []
+  while !job.done() {
+    os.poll(job.fds(), 5000)
+    job.pump(mut commits)
+  }
+  let Result.Err(message) = job.finish() else {
+    assert(false)
+    return
+  }
+  assert(message.contains("not a git repository"))
+}

@@ -57,13 +57,14 @@ gitfiend-core could be wrapped in a Rust `staticlib` with a flat C API and linke
 
 Roughly in the order the app will hit them. They are fixed in Pithy as they come up, not worked around in the app.
 
-1. **Non-trapping UTF-8 conversion.** `as String` and `c.from_cstr` trap on bad bytes, and git output (paths, Latin-1 commit messages, binary-ish diffs) will hit this immediately. Something like `string.from_utf8(bytes): Option[String]` plus a lossy version.
-2. **Processes and file descriptors** in `os` or a new `proc` package: spawn with pipes (`posix_spawn`), `waitpid`, `poll`, raw descriptor reads and writes.
+1. **Non-trapping UTF-8 conversion** (done: `string.from_utf8`, `string.from_utf8_lossy`). `as String` and `c.from_cstr` trap on bad bytes, and git output (paths, Latin-1 commit messages, binary-ish diffs) will hit this immediately. Something like `string.from_utf8(bytes): Option[String]` plus a lossy version.
+2. **Processes and file descriptors** (done, in `os`: `spawn`, `run`, `wait`, `kill`, `read`, `write`, `close`, `poll`): spawn with pipes (`posix_spawn`), `waitpid`, `poll`, raw descriptor reads and writes.
 3. **`Vec[u8]` helpers:** split on a byte, find a byte, parse integers from bytes. Git parsing stays in bytes until display.
 4. **Code point decoding and display width** in `string`.
 5. **Directory listing and `stat`,** so that `.git` mtimes can decide when to refresh.
 6. **Found while building `term`, and fixed in Pithy:** a trap ran no cleanup, so it left the terminal raw and its message unseen (now a package's C side registers `pithy_on_trap`), and strings had no escape for ESC (now `\x1b`, up to `\x7f`).
-7. **Later:** callbacks (phase 5 step 5) and threads (phase 8). Neither blocks the first version.
+7. **Found in step 3, not fixed yet:** `()` is not a pattern, so `Result.Ok(()) =>` must be written `Result.Ok(_) =>`; there are no tuples, so a function giving two things needs a struct or two functions.
+8. **Later:** callbacks (phase 5 step 5) and threads (phase 8). Neither blocks the first version.
 
 ## Layout
 
@@ -82,7 +83,7 @@ One module, with packages:
 1. [x] `pithy.mod` and the package skeleton. Packages are added as they get code; `term` and `demo` exist so far.
 2. [x] `term` and a demo: raw mode, resize, key echo, a scrolling list. Tests the C glue and the event loop.
    - [x] A test runner in Pithy (`pithy test`, `@test`, `assert`, `assert_eq`), and tests for `term`: `pithy test term`.
-3. [ ] Process spawning and `from_utf8` in Pithy's std; a streaming `git log` list with a commit graph in box-drawing characters, ported from gitfiend3.
+3. [x] Process spawning and `from_utf8` in Pithy's std; a streaming `git log` list with a commit graph in box-drawing characters, ported from gitfiend3.
 4. [ ] Commit diff view with the Stage A highlighter.
 5. [ ] Status view: stage and unstage files and hunks; commit through `$EDITOR`.
 6. [ ] Branches and refs; fetch, push and rebase by handing the terminal to git.

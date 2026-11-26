@@ -1,0 +1,13 @@
+// gitfiend: a terminal version of GitFiend.
+//
+//   gitfiend [repository]
+//
+// Shows the commits of the repository, or of the one the current directory
+// is in, with their graph.
+
+import "gitfiend/app"
+
+fn main(args: Vec[String]): i32 {
+  let repo = if args.len > 1 { args[1] } else { "." }
+  return app.run(repo)
+}

@@ -1,0 +1,316 @@
+// The application: a log of the repository's commits with their graph,
+// loaded as git writes it.
+
+import "os"
+import "time"
+import "gitfiend/git"
+import "gitfiend/graph"
+import "gitfiend/term" {
+  Color,
+  Event,
+  Key,
+  KeyEvent,
+  MouseKind,
+  Style,
+  fg,
+  rgb,
+  with_bg,
+  with_bold,
+}
+
+// How many commits to load.
+const MAX_COMMITS = 2000
+
+// The widest the graph may be, in cells; wider graphs are cut off.
+const GRAPH_MAX = 24
+
+struct App {
+  repo: String
+  commits: Vec[git.Commit]
+  graph: graph.Graph
+  rows: Map[String, i64]
+  job: Option[git.LogJob]
+  // An error to show in place of the status line.
+  error: String
+  selected: i64
+  top: i64
+  running: bool
+}
+
+// Runs the application on the repository at `repo`. Returns the exit status.
+pub fn run(repo: String): i32 {
+  var app = App {
+    repo: repo,
+    commits: [],
+    graph: graph.layout([], []),
+    rows: [],
+    job: Option.None,
+    error: "",
+    selected: 0,
+    top: 0,
+    running: true,
+  }
+  match git.start_log(repo, MAX_COMMITS) {
+    Result.Ok(j) => app.job = Option.Some(j)
+    Result.Err(e) => {
+      os.eprint("gitfiend: cannot run git: " + e.message)
+      return 1
+    }
+  }
+  var t = match term.open() {
+    Result.Ok(t) => t
+    Result.Err(e) => {
+      os.eprint("gitfiend: " + e.message)
+      return 1
+    }
+  }
+  while app.running {
+    draw(mut t.frame, mut app)
+    t.present()
+    let Option.Some(e) = t.wait(watched(app), -1) else { continue }
+    handle(mut app, e, t.frame.height - 2)
+  }
+  t.close()
+  return 0
+}
+
+fn watched(app: App): Vec[i32] {
+  return match app.job {
+    Option.Some(j) => j.fds()
+    Option.None => []
+  }
+}
+
+fn handle(mut app: App, e: Event, page: i64) {
+  match e {
+    Event.Ready(_) => load_more(mut app)
+    Event.Key(k) => key(mut app, k, page)
+    Event.Mouse(m) => {
+      match m.kind {
+        MouseKind.ScrollUp => move(mut app, -3)
+        MouseKind.ScrollDown => move(mut app, 3)
+        MouseKind.Press(0) => {
+          let row = m.y - 1 + app.top
+          if m.y >= 1 && row < app.commits.len {
+            app.selected = row
+          }
+        }
+        _ => {}
+      }
+    }
+    _ => {}
+  }
+}
+
+// Reads what git has written, and lays the graph out again when there are
+// new commits. When git is done, an error it reports is shown.
+fn load_more(mut app: App) {
+  var finished = false
+  var added: i64 = 0
+  match mut app.job {
+    Option.Some(j) => {
+      added = j.pump(mut app.commits)
+      finished = j.done()
+    }
+    Option.None => {}
+  }
+  if added > 0 {
+    relayout(mut app)
+  }
+  if finished {
+    let Option.Some(j) = app.job else { return }
+    match j.finish() {
+      Result.Ok(_) => {}
+      Result.Err(message) => app.error = message
+    }
+    app.job = Option.None
+  }
+}
+
+fn relayout(mut app: App) {
+  for i of app.rows.len..app.commits.len {
+    app.rows[app.commits[i].id] = i
+  }
+  var parents: Vec[Vec[i64]] = []
+  var colours: Vec[i64] = []
+  for c of app.commits {
+    var ps: Vec[i64] = []
+    for id of c.parents {
+      ps.push(app.rows[id else -1])
+    }
+    parents.push(ps)
+    colours.push((hash(c.email) % (PALETTE.len as u64)) as i64)
+  }
+  app.graph = graph.layout(parents, colours)
+}
+
+fn key(mut app: App, k: KeyEvent, page: i64) {
+  match k.key {
+    Key.Char('q') => app.running = false
+    Key.Char('c') if k.ctrl => app.running = false
+    Key.Char('j') | Key.Down => move(mut app, 1)
+    Key.Char('k') | Key.Up => move(mut app, -1)
+    Key.PageDown => move(mut app, page)
+    Key.PageUp => move(mut app, -page)
+    Key.Char('g') | Key.Home => move(mut app, -app.commits.len)
+    Key.Char('G') | Key.End => move(mut app, app.commits.len)
+    _ => {}
+  }
+}
+
+fn move(mut app: App, by: i64) {
+  app.selected = clamp(app.selected + by, 0, app.commits.len - 1)
+}
+
+fn clamp(n: i64, lo: i64, hi: i64): i64 {
+  if n > hi {
+    return if hi < lo { lo } else { hi }
+  }
+  return if n < lo { lo } else { n }
+}
+
+// ---- drawing ----
+
+const BAR = Color.Rgb(40, 44, 52)
+const SELECTED = Color.Rgb(55, 60, 72)
+const TEXT = Color.Rgb(220, 223, 228)
+const DIM = Color.Rgb(130, 137, 151)
+const BRANCH = Color.Rgb(152, 195, 121)
+const REMOTE = Color.Rgb(97, 175, 239)
+const TAG = Color.Rgb(229, 192, 123)
+const ERROR = Color.Rgb(224, 108, 117)
+
+// The colours of the graph's lines, picked by the hash of the author's email.
+const PALETTE: [Color; 8] = [
+  Color.Rgb(224, 108, 117),
+  Color.Rgb(152, 195, 121),
+  Color.Rgb(229, 192, 123),
+  Color.Rgb(97, 175, 239),
+  Color.Rgb(198, 120, 221),
+  Color.Rgb(86, 182, 194),
+  Color.Rgb(209, 154, 102),
+  Color.Rgb(190, 80, 70),
+]
+
+fn draw(mut b: term.Buffer, mut app: App) {
+  b.clear()
+  let w = b.width
+  let h = b.height
+  let list_h = h - 2
+  if app.selected < app.top {
+    app.top = app.selected
+  }
+  if list_h > 0 && app.selected >= app.top + list_h {
+    app.top = app.selected - list_h + 1
+  }
+
+  let bar = with_bg(fg(TEXT), BAR)
+  b.fill(0, 0, w, 1, bar)
+  let x = b.put(1, 0, w, "gitfiend", with_bold(bar))
+  b.put(x + 2, 0, w, app.repo, with_bg(fg(DIM), BAR))
+  var count = app.commits.len.str() + " commits"
+  if app.job != Option.None {
+    count += ", loading…"
+  }
+  b.put(w - term.text_width(count) - 1, 0, w, count, with_bg(fg(DIM), BAR))
+
+  let graph_w = if app.graph.width < GRAPH_MAX { app.graph.width } else { GRAPH_MAX }
+  for row of 0..list_h {
+    let i = app.top + row
+    if i >= app.commits.len {
+      break
+    }
+    draw_commit(mut b, app, i, row + 1, graph_w)
+  }
+
+  b.fill(0, h - 1, w, 1, bar)
+  if app.error.len > 0 {
+    b.put(1, h - 1, w, app.error, with_bg(fg(ERROR), BAR))
+  } else {
+    b.put(1, h - 1, w, "j/k move · g/G top/bottom · q quit", with_bg(fg(DIM), BAR))
+  }
+}
+
+fn draw_commit(mut b: term.Buffer, app: App, i: i64, y: i64, graph_w: i64) {
+  let w = b.width
+  let c = app.commits[i]
+  var base = fg(TEXT)
+  if i == app.selected {
+    base = with_bg(base, SELECTED)
+    b.fill(0, y, w, 1, base)
+  }
+  // The graph.
+  let cells = app.graph.rows[i]
+  for x of 0..graph_w {
+    let cell = cells[x]
+    if cell.ch != 0 {
+      b.put(1 + x, y, 1 + graph_w, term.char_str(cell.ch), with_bg(fg(PALETTE[cell.colour]), bg_of(base)))
+    }
+  }
+  // The date and author on the right, then the refs and subject in what is left.
+  let date = ago(c.time)
+  let date_x = w - 1 - 4
+  b.put(date_x + 4 - term.text_width(date), y, w, date, with_fg(base, DIM))
+  let author_w = 16
+  let author_x = date_x - 1 - author_w
+  b.put(author_x, y, date_x - 1, c.author, with_fg(base, DIM))
+  var x = 2 + graph_w
+  for r of c.refs {
+    x = b.put(x, y, author_x - 1, ref_text(r), ref_style(r, base)) + 1
+  }
+  b.put(x, y, author_x - 1, c.subject, base)
+}
+
+fn bg_of(s: Style): Color {
+  return s.bg
+}
+
+fn with_fg(s: Style, c: Color): Style {
+  var t = s
+  t.fg = c
+  return t
+}
+
+fn ref_text(r: git.Ref): String {
+  return match r.kind {
+    git.RefKind.Tag => "<" + r.name + ">"
+    git.RefKind.Head => "(HEAD)"
+    _ => if r.head { "(HEAD → " + r.name + ")" } else { "(" + r.name + ")" }
+  }
+}
+
+fn ref_style(r: git.Ref, base: Style): Style {
+  let s = match r.kind {
+    git.RefKind.Branch => with_fg(base, BRANCH)
+    git.RefKind.Remote => with_fg(base, REMOTE)
+    git.RefKind.Tag => with_fg(base, TAG)
+    git.RefKind.Head => with_fg(base, BRANCH)
+  }
+  return if r.head || r.kind == git.RefKind.Head { with_bold(s) } else { s }
+}
+
+// How long ago a time was, in at most four columns: `now`, `5m`, `3h`,
+// `12d`, `4mo`, `2y`.
+pub fn ago(t: i64): String {
+  return ago_from(t, time.now_ns() / 1000000000)
+}
+
+pub fn ago_from(t: i64, now: i64): String {
+  let s = now - t
+  if s < 60 {
+    return "now"
+  }
+  if s < 3600 {
+    return (s / 60).str() + "m"
+  }
+  if s < 86400 {
+    return (s / 3600).str() + "h"
+  }
+  if s < 86400 * 30 {
+    return (s / 86400).str() + "d"
+  }
+  if s < 86400 * 365 {
+    return (s / (86400 * 30)).str() + "mo"
+  }
+  return (s / (86400 * 365)).str() + "y"
+}

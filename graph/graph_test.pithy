@@ -1,0 +1,74 @@
+// The layout, checked through what it draws.
+
+import "gitfiend/term"
+
+fn text(g: Graph): Vec[String] {
+  var out: Vec[String] = []
+  for row of g.rows {
+    var b: Vec[u8] = []
+    for cell of row {
+      term.encode(mut b, if cell.ch == 0 { ' ' as u32 } else { cell.ch })
+    }
+    while b.len > 0 && b[b.len - 1] == ' ' {
+      b.pop()
+    }
+    out.push(b as String)
+  }
+  return out
+}
+
+fn same(g: Graph, want: Vec[String]) {
+  let got = text(g)
+  if got != want {
+    for line of got {
+      print("|" + line + "|")
+    }
+  }
+  assert(got == want)
+}
+
+fn colours(n: i64): Vec[i64] {
+  return [0; n]
+}
+
+@test fn a_straight_history_is_one_column() {
+  let g = layout([[1], [2], []], colours(3))
+  assert_eq(g.width, 2)
+  same(g, ["●", "●", "●"])
+}
+
+@test fn a_merge_opens_a_column_and_closes_it() {
+  // tip merges m and b, which both come from base.
+  let g = layout([[1, 2], [3], [3], []], colours(4))
+  same(g, ["○─╮", "● │", "│ ●", "●─╯"])
+}
+
+@test fn a_branch_beside_the_main_line() {
+  // Two branch tips, a and b, on a common base.
+  let g = layout([[2], [2], []], colours(3))
+  same(g, ["●", "│ ●", "●─╯"])
+}
+
+@test fn a_missing_parent_gets_no_line() {
+  let g = layout([[-1], [-1]], colours(2))
+  same(g, ["●", "●"])
+}
+
+@test fn colours_follow_the_child() {
+  let g = layout([[1, 2], [3], [3], []], [5, 6, 7, 8])
+  assert_eq(g.rows[0][0].colour, 5)       // the merge's dot
+  assert_eq(g.rows[0][2].colour, 5)       // its line to b
+  assert_eq(g.rows[3][2].colour, 7)       // b's line to base
+  assert_eq(g.rows[2][0].colour, 6)       // m's line to base
+}
+
+@test fn a_long_history_needs_no_deep_stack() {
+  let n = 20000
+  var parents: Vec[Vec[i64]] = []
+  for i of 0..n {
+    parents.push(if i + 1 < n { [i + 1] } else { [] })
+  }
+  let g = layout(parents, colours(n))
+  assert_eq(g.width, 2)
+  assert_eq(g.rows.len, n)
+}

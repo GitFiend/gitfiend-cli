@@ -1,0 +1,206 @@
+// The commit graph: which column each commit and each line between a commit
+// and its parent takes in each row, and the characters that draw it.
+//
+// The layout is gitfiend3's (`graph_instructions.rs`). Commits are visited
+// in order, and from each one its parents depth first. A commit takes the
+// next free column of its row, and a line from a commit to a parent takes
+// the next free column of every row in between, so columns are never
+// shared within a row.
+
+// One cell of a drawn row: a character, or 0 for none, and the colour of
+// the commit whose dot or line it is, an index into the caller's palette.
+pub struct Cell {
+  pub ch: u32
+  pub colour: i64
+}
+
+pub struct Graph {
+  // `rows[y]` draws row `y` and has `width` cells: two for each column.
+  pub rows: Vec[Vec[Cell]]
+  pub width: i64
+}
+
+// A line from a commit at row `top` down to a parent, with its column in
+// each row from `top` to the parent's.
+struct Line {
+  top: i64
+  cols: Vec[i64]
+  colour: i64
+}
+
+struct Frame {
+  commit: i64
+  // The next parent to visit, and a parent visited whose line is still to
+  // be made, or -1.
+  next: i64
+  waiting: i64
+}
+
+struct Layout {
+  filled: Vec[i64]
+  col: Vec[i64]
+  lines: Vec[Line]
+}
+
+// Lays out commits given, for each, the rows of its parents (-1 for a parent
+// that is not loaded, which gets no line) and a colour. A parent's row must
+// be after its child's, as `git log --date-order` makes it.
+pub fn layout(parents: Vec[Vec[i64]], colours: Vec[i64]): Graph {
+  let n = parents.len
+  var l = Layout { filled: [0; n], col: [-1; n], lines: [] }
+  for i of 0..n {
+    if l.col[i] < 0 {
+      visit(mut l, parents, colours, i)
+    }
+  }
+  return draw(l, parents, colours)
+}
+
+// The depth-first walk from one commit, with a stack of its own, since a
+// history thousands of commits long would be too deep for the call stack.
+fn visit(mut l: Layout, parents: Vec[Vec[i64]], colours: Vec[i64], start: i64) {
+  l.col[start] = take(mut l.filled, start)
+  var stack = [Frame { commit: start, next: 0, waiting: -1 }]
+  while stack.len > 0 {
+    let top = stack.len - 1
+    let f = stack[top]
+    if f.waiting >= 0 {
+      line(mut l, f.commit, f.waiting, colours[f.commit])
+      stack[top].waiting = -1
+      continue
+    }
+    let ps = parents[f.commit]
+    if f.next >= ps.len {
+      stack.pop()
+      continue
+    }
+    let p = ps[f.next]
+    stack[top].next += 1
+    if p < 0 || p <= f.commit {
+      continue
+    }
+    if l.col[p] < 0 {
+      stack[top].waiting = p
+      l.col[p] = take(mut l.filled, p)
+      stack.push(Frame { commit: p, next: 0, waiting: -1 })
+    } else {
+      line(mut l, f.commit, p, colours[f.commit])
+    }
+  }
+}
+
+fn line(mut l: Layout, child: i64, parent: i64, colour: i64) {
+  var cols = [l.col[child]]
+  for y of child + 1..parent {
+    cols.push(take(mut l.filled, y))
+  }
+  cols.push(l.col[parent])
+  l.lines.push(Line { top: child, cols: cols, colour: colour })
+}
+
+fn take(mut filled: Vec[i64], row: i64): i64 {
+  let x = filled[row]
+  filled[row] += 1
+  return x
+}
+
+// ---- drawing ----
+
+const DOT: u32 = 0x25CF          // ●
+const MERGE: u32 = 0x25CB        // ○
+const VERTICAL: u32 = 0x2502     // │
+const HORIZONTAL: u32 = 0x2500   // ─
+const CROSS: u32 = 0x253C        // ┼
+const DOWN_LEFT: u32 = 0x256E    // ╮, from the left, going down
+const DOWN_RIGHT: u32 = 0x256D   // ╭, from the right, going down
+const UP_LEFT: u32 = 0x256F      // ╯, from above, going left
+const UP_RIGHT: u32 = 0x2570     // ╰, from above, going right
+
+// What may replace what when lines meet: dots over everything, then
+// corners and verticals, then horizontals.
+fn rank(ch: u32): i64 {
+  if ch == DOT || ch == MERGE {
+    return 3
+  }
+  if ch == HORIZONTAL {
+    return 1
+  }
+  if ch == 0 {
+    return 0
+  }
+  return 2
+}
+
+fn put(mut rows: Vec[Vec[Cell]], y: i64, x: i64, ch: u32, colour: i64) {
+  let old = rows[y][x].ch
+  // A horizontal line over a vertical one crosses it.
+  if (old == VERTICAL && ch == HORIZONTAL) || (old == HORIZONTAL && ch == VERTICAL) {
+    rows[y][x] = Cell { ch: CROSS, colour: rows[y][x].colour }
+  } else if rank(ch) > rank(old) {
+    rows[y][x] = Cell { ch: ch, colour: colour }
+  }
+}
+
+fn horizontal(mut rows: Vec[Vec[Cell]], y: i64, from: i64, to: i64, colour: i64) {
+  var x = from
+  while x < to {
+    put(mut rows, y, x, HORIZONTAL, colour)
+    x += 1
+  }
+}
+
+// A line's column changes between rows by a corner and a horizontal run:
+// in the upper row when it moves right, so that a branch leaves its commit
+// sideways, and in the lower row when it moves left, so that a branch joins
+// its parent sideways.
+fn draw(l: Layout, parents: Vec[Vec[i64]], colours: Vec[i64]): Graph {
+  var lanes: i64 = 0
+  for f of l.filled {
+    if f > lanes {
+      lanes = f
+    }
+  }
+  let width = lanes * 2
+  var rows: Vec[Vec[Cell]] = []
+  for _ of 0..l.filled.len {
+    rows.push([Cell { ch: 0, colour: 0 }; width])
+  }
+  for i of 0..l.col.len {
+    let ch = if parents[i].len > 1 { MERGE } else { DOT }
+    put(mut rows, i, l.col[i] * 2, ch, colours[i])
+  }
+  for ln of l.lines {
+    let c = ln.colour
+    let last = ln.cols.len - 1
+    for k of 0..last {
+      let y = ln.top + k
+      let a = ln.cols[k]
+      let b = ln.cols[k + 1]
+      if b > a {
+        horizontal(mut rows, y, a * 2 + 1, b * 2, c)
+        put(mut rows, y, b * 2, DOWN_LEFT, c)
+      } else if b < a {
+        horizontal(mut rows, y + 1, b * 2 + 1, a * 2, c)
+        put(mut rows, y + 1, a * 2, UP_LEFT, c)
+      }
+    }
+    // The rows in between, where the line passes through.
+    for k of 1..last {
+      let y = ln.top + k
+      let here = ln.cols[k]
+      let from_right = ln.cols[k - 1] > here
+      let to_right = ln.cols[k + 1] > here
+      let ch = if from_right && to_right {
+        HORIZONTAL
+      } else if from_right {
+        DOWN_RIGHT
+      } else if to_right {
+        UP_RIGHT
+      } else {
+        VERTICAL
+      }
+      put(mut rows, y, here * 2, ch, c)
+    }
+  }
+  return Graph { rows: rows, width: width }
+}

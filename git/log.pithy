@@ -1,0 +1,204 @@
+// Loading commits with `git log`, as a job whose output is read as it
+// comes, so that the first screen shows before the log is finished.
+
+import "os"
+import "string"
+
+pub struct Commit {
+  pub id: String
+  pub parents: Vec[String]
+  pub author: String
+  pub email: String
+  // When the change was written, in seconds since 1970.
+  pub time: i64
+  pub refs: Vec[Ref]
+  pub subject: String
+}
+
+pub enum RefKind {
+  Branch
+  Remote
+  Tag
+  // `HEAD` when it is not on a branch.
+  Head
+}
+
+pub struct Ref {
+  pub kind: RefKind
+  // Without `refs/heads/`, `refs/remotes/` or `refs/tags/`.
+  pub name: String
+  // The branch `HEAD` is on.
+  pub head: bool
+}
+
+// A `git log` that is running.
+pub struct LogJob {
+  proc: os.Process
+  // Output not yet parsed: the start of a record still coming.
+  pending: Vec[u8]
+  errors: Vec[u8]
+  out_open: bool
+  err_open: bool
+}
+
+// Fields are separated by the unit separator, and each record ends in a
+// zero byte (`-z`). `--decorate=full` gives refs their full names, which
+// tells a remote branch from a local one with a `/` in its name.
+const FORMAT = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s"
+
+// Starts loading up to `max` commits of every branch, remote branch and tag
+// of the repository at `repo`, newest first. `--date-order` puts every
+// commit after all of its children, which the graph needs.
+pub fn start_log(repo: String, max: i64): Result[LogJob, os.Error] {
+  let args = [
+    "git",
+    "-c",
+    "log.showSignature=false",
+    "log",
+    "--branches",
+    "--remotes",
+    "--tags",
+    "HEAD",
+    "--date-order",
+    "--decorate=full",
+    "--no-color",
+    "-z",
+    "-n",
+    max.str(),
+    FORMAT,
+  ]
+  let p = try os.spawn(args, repo)
+  return Result.Ok(LogJob { proc: p, pending: [], errors: [], out_open: true, err_open: true })
+}
+
+// The file descriptors to wait on until the job is done.
+pub fn fds(j: LogJob): Vec[i32] {
+  var out: Vec[i32] = []
+  if j.out_open {
+    out.push(j.proc.stdout)
+  }
+  if j.err_open {
+    out.push(j.proc.stderr)
+  }
+  return out
+}
+
+pub fn done(j: LogJob): bool {
+  return !j.out_open && !j.err_open
+}
+
+// Reads what git has written and appends each commit it completes. Returns
+// how many it added.
+pub fn pump(mut j: LogJob, mut commits: Vec[Commit]): i64 {
+  let before = commits.len
+  if j.out_open {
+    match os.read(j.proc.stdout, 65536) {
+      Result.Ok(Option.Some(bytes)) => {
+        for b of bytes {
+          j.pending.push(b)
+        }
+        j.pending = parse_records(j.pending, mut commits)
+      }
+      _ => j.out_open = false
+    }
+  }
+  if j.err_open {
+    match os.read(j.proc.stderr, 65536) {
+      Result.Ok(Option.Some(bytes)) => {
+        for b of bytes {
+          j.errors.push(b)
+        }
+      }
+      _ => j.err_open = false
+    }
+  }
+  return commits.len - before
+}
+
+// Waits for git to end. An error is what git wrote to standard error.
+pub fn finish(j: LogJob): Result[(), String] {
+  return match os.wait(j.proc) {
+    Result.Ok(0) => Result.Ok(())
+    Result.Ok(status) => {
+      let text = string.from_utf8_lossy(j.errors).trim()
+      Result.Err(if text.len > 0 { text } else { "git log ended with status " + status.str() })
+    }
+    Result.Err(e) => Result.Err(e.message)
+  }
+}
+
+// Parses each complete record in `b`, appending its commit, and returns
+// the bytes after the last one.
+pub fn parse_records(b: Vec[u8], mut commits: Vec[Commit]): Vec[u8] {
+  var start: i64 = 0
+  var i: i64 = 0
+  while i < b.len {
+    if b[i] == 0 {
+      match parse_commit(string.from_utf8_lossy(b.slice(start, i))) {
+        Option.Some(c) => commits.push(c)
+        Option.None => {}
+      }
+      start = i + 1
+    }
+    i += 1
+  }
+  if start == 0 {
+    return b
+  }
+  return b.slice(start, b.len)
+}
+
+// One record of `FORMAT`. A newline can start it: git separates records
+// with one as well as the zero byte.
+pub fn parse_commit(record: String): Option[Commit] {
+  let fields = record.trim().split("\x1f")
+  if fields.len != 7 {
+    return Option.None
+  }
+  let Option.Some(time) = fields[4].parse_int() else { return Option.None }
+  return Option.Some(
+    Commit {
+      id: fields[0],
+      parents: fields[1].words(),
+      author: fields[2],
+      email: fields[3],
+      time: time,
+      refs: parse_refs(fields[5]),
+      subject: fields[6],
+    },
+  )
+}
+
+// The refs `%D` lists with `--decorate=full`, such as
+// `HEAD -> refs/heads/main, refs/remotes/origin/main, tag: refs/tags/v1`.
+pub fn parse_refs(text: String): Vec[Ref] {
+  var out: Vec[Ref] = []
+  if text.len == 0 {
+    return out
+  }
+  for part of text.split(", ") {
+    var name = part
+    var head = false
+    if name.starts_with("HEAD -> ") {
+      name = name.slice(8, name.len)
+      head = true
+    }
+    if name.starts_with("tag: ") {
+      name = name.slice(5, name.len)
+    }
+    if name == "HEAD" {
+      out.push(Ref { kind: RefKind.Head, name: "HEAD", head: false })
+    } else if name.starts_with("refs/heads/") {
+      out.push(Ref { kind: RefKind.Branch, name: name.slice(11, name.len), head: head })
+    } else if name.starts_with("refs/remotes/") {
+      let short = name.slice(13, name.len)
+      // `origin/HEAD` only says which branch a clone checked out.
+      if !short.ends_with("/HEAD") {
+        out.push(Ref { kind: RefKind.Remote, name: short, head: false })
+      }
+    } else if name.starts_with("refs/tags/") {
+      out.push(Ref { kind: RefKind.Tag, name: name.slice(10, name.len), head: false })
+    }
+  }
+  return out
+}

@@ -54,6 +54,8 @@ pub enum Event {
   Mouse(MouseEvent)
   Paste(String)
   Resize(i64, i64)
+  // File descriptors that `wait` was asked to watch and that can be read.
+  Ready(Vec[i32])
 }
 
 // The result of parsing at the start of the waiting bytes: an event and

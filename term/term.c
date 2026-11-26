@@ -1,5 +1,5 @@
-// The C side of the `term` package: what needs `struct termios`, `ioctl`,
-// a signal handler or `poll`. Each function returns plain data and reports
+// The C side of the `term` package: what needs `struct termios`, `ioctl`
+// or a signal handler. Each function returns plain data and reports
 // a failure as an `errno` code, positive from `gf_term_enter` and negative
 // from the functions that otherwise return a count.
 
@@ -113,35 +113,6 @@ int32_t gf_term_size(int32_t *cols, int32_t *rows) {
   *cols = ws.ws_col;
   *rows = ws.ws_row;
   return 0;
-}
-
-// Waits until one of the `n` descriptors in `fds` can be read or has hung
-// up, or until `timeout_ms` passes; -1 waits for ever. Sets `ready[i]` to 1
-// for each one that is ready and 0 for the others. Returns how many are
-// ready, 0 on a timeout or an interrupting signal, or minus an `errno` code.
-int32_t gf_term_poll(const int32_t *fds, int32_t n, uint8_t *ready, int32_t timeout_ms) {
-  enum { MAX = 64 };
-  if (n < 0 || n > MAX) return -EINVAL;
-  struct pollfd p[MAX];
-  for (int32_t i = 0; i < n; i++) {
-    p[i].fd = fds[i];
-    p[i].events = POLLIN;
-    p[i].revents = 0;
-  }
-  int r = poll(p, (nfds_t)n, timeout_ms);
-  for (int32_t i = 0; i < n; i++) ready[i] = r > 0 && (p[i].revents & (POLLIN | POLLHUP | POLLERR)) != 0;
-  if (r < 0) return errno == EINTR ? 0 : -errno;
-  return r;
-}
-
-// Reads up to `cap` bytes. Returns the number read, 0 at the end of the
-// input, or minus an `errno` code (-EAGAIN when nothing is waiting).
-int64_t gf_term_read(int32_t fd, uint8_t *buf, int64_t cap) {
-  for (;;) {
-    ssize_t r = read(fd, buf, (size_t)cap);
-    if (r >= 0) return r;
-    if (errno != EINTR) return -errno;
-  }
 }
 
 // Writes all `n` bytes, waiting while the descriptor is full. Returns 0, or

@@ -1,0 +1,9 @@
+@test fn ages() {
+  let now: i64 = 1000000000
+  assert_eq(ago_from(now - 5, now), "now")
+  assert_eq(ago_from(now - 300, now), "5m")
+  assert_eq(ago_from(now - 3 * 3600, now), "3h")
+  assert_eq(ago_from(now - 12 * 86400, now), "12d")
+  assert_eq(ago_from(now - 100 * 86400, now), "3mo")
+  assert_eq(ago_from(now - 800 * 86400, now), "2y")
+}
