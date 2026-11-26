@@ -1,0 +1,175 @@
+// Branches and the commands on them, in repositories made for each test.
+// `repo`, `git`, `write` and `cleanup` are in status_test.pithy.
+
+import "os"
+import "string"
+
+@test fn parses_branches() {
+  let bs = parse_branches(
+    records(
+      [
+        "refs/heads/main\x1fabc\x1forigin/main\x1fahead 2, behind 1\x1f*\x1f100\x1fFix it",
+        "\nrefs/heads/old\x1fdef\x1forigin/old\x1fgone\x1f \x1f50\x1fOld",
+        "\nrefs/remotes/origin/HEAD\x1fabc\x1f\x1f\x1f \x1f100\x1fFix it",
+        "\nrefs/remotes/origin/feature/x\x1f123\x1f\x1f\x1f \x1f90\x1fFeature",
+      ],
+    ),
+  )
+  assert_eq(bs.len, 3)
+  let main = bs[0]
+  assert_eq(main.name, "main")
+  assert(main.head && !main.remote)
+  assert_eq(main.upstream, "origin/main")
+  assert_eq(main.ahead, 2)
+  assert_eq(main.behind, 1)
+  assert_eq(main.time, 100)
+  assert_eq(main.subject, "Fix it")
+  assert(bs[1].gone && !bs[1].head)
+  let remote = bs[2]
+  assert(remote.remote)
+  assert_eq(remote.name, "origin/feature/x")
+  assert_eq(remote.local_name(), "feature/x")
+}
+
+fn branch(name: String, remote: bool): Branch {
+  return Branch {
+    name: name,
+    remote: remote,
+    id: "",
+    upstream: "",
+    ahead: 0,
+    behind: 0,
+    gone: false,
+    head: false,
+    time: 0,
+    subject: "",
+  }
+}
+
+@test fn checks_out_a_remote_branch_through_a_local_one() {
+  let all = [branch("main", false), branch("origin/main", true), branch("origin/new", true)]
+  assert_eq(checkout_args(all[0], all), ["switch", "main"])
+  assert_eq(checkout_args(all[1], all), ["switch", "main"])
+  assert_eq(checkout_args(all[2], all), ["switch", "--track", "origin/new"])
+}
+
+@test fn deletes_local_and_remote_branches() {
+  assert_eq(delete_args(branch("old", false), false), ["branch", "-d", "old"])
+  assert_eq(delete_args(branch("old", false), true), ["branch", "-D", "old"])
+  assert_eq(delete_args(branch("origin/a/b", true), false), ["push", "origin", "--delete", "a/b"])
+}
+
+fn on(branch: String, upstream: String): Status {
+  return Status { branch: branch, upstream: upstream, ahead: 0, behind: 0, entries: [] }
+}
+
+@test fn pushes_to_the_upstream_or_sets_one() {
+  assert(push_args(on("main", "origin/main"), ["origin"]) == Result.Ok(["push"]))
+  assert(push_args(on("new", ""), ["up"]) == Result.Ok(["push", "--set-upstream", "up", "new"]))
+  assert(push_args(on("new", ""), ["a", "origin"]) == Result.Ok(["push", "--set-upstream", "origin", "new"]))
+  assert(push_args(on("new", ""), ["a", "b"]) != Result.Ok(["push"]))
+  assert(push_args(on("new", ""), []) != Result.Ok(["push"]))
+  assert(push_args(on("", ""), ["origin"]) != Result.Ok(["push"]))
+}
+
+fn branches(dir: String): Vec[Branch] {
+  let Result.Ok(out) = run(dir, ["for-each-ref", "--sort=-committerdate", REF_FORMAT, "refs/heads", "refs/remotes"]) else {
+    assert(false)
+  }
+  return parse_branches(out)
+}
+
+fn named(bs: Vec[Branch], name: String): Branch {
+  for b of bs {
+    if b.name == name {
+      return b
+    }
+  }
+  print("no branch " + name)
+  assert(false)
+}
+
+// A clone of a repository with branches `main` and `feature`.
+fn clone(origin: String): String {
+  let Result.Ok(made) = os.run(["mktemp", "-d"], "") else {
+    assert(false)
+  }
+  let dir = string.from_utf8_lossy(made.stdout).trim()
+  git(dir, ["clone", "-q", origin, "."])
+  git(dir, ["config", "user.name", "Test"])
+  git(dir, ["config", "user.email", "test@example.com"])
+  return dir
+}
+
+@test fn lists_checks_out_and_deletes_branches() {
+  let origin = repo()
+  git(origin, ["branch", "feature"])
+  let dir = clone(origin)
+  write(dir, "b.txt", "b\n")
+  git(dir, ["add", "b.txt"])
+  git(dir, ["commit", "-q", "-m", "second"])
+
+  var bs = branches(dir)
+  let main = named(bs, "main")
+  assert(main.head)
+  assert_eq(main.upstream, "origin/main")
+  assert_eq(main.ahead, 1)
+  assert_eq(main.subject, "second")
+  let feature = named(bs, "origin/feature")
+  assert(feature.remote)
+
+  assert(checkout(dir, feature, bs) == Result.Ok(()))
+  bs = branches(dir)
+  let local = named(bs, "feature")
+  assert(local.head)
+  assert_eq(local.upstream, "origin/feature")
+
+  assert(create_branch(dir, "topic", main.id) == Result.Ok(()))
+  assert(named(branches(dir), "topic").head)
+  git(dir, ["commit", "-q", "--allow-empty", "-m", "topic"])
+  assert(checkout(dir, named(branches(dir), "main"), bs) == Result.Ok(()))
+  // `topic` has a commit no other branch has, so only `-D` deletes it.
+  assert(fails(run(dir, delete_args(named(branches(dir), "topic"), false))))
+  assert(!fails(run(dir, delete_args(named(branches(dir), "topic"), true))))
+  assert(!fails(run(dir, delete_args(named(branches(dir), "feature"), false))))
+  assert_eq(branches(dir).len, 3)
+
+  let s = match head_status(dir) {
+    Result.Ok(s) => s
+    Result.Err(e) => {
+      print(e)
+      assert(false)
+    }
+  }
+  assert_eq(s.branch, "main")
+  assert(push_args(s, remotes(dir)) == Result.Ok(["push"]))
+  cleanup(dir)
+  cleanup(origin)
+}
+
+@test fn knows_a_stopped_merge() {
+  let dir = repo()
+  let Result.Ok(gd) = git_dir(dir) else {
+    assert(false)
+  }
+  assert(operation(gd) == Operation.Nothing)
+  git(dir, ["switch", "-q", "-c", "other"])
+  write(dir, "a.txt", "other\n")
+  git(dir, ["commit", "-q", "-am", "other"])
+  git(dir, ["switch", "-q", "main"])
+  write(dir, "a.txt", "main\n")
+  git(dir, ["commit", "-q", "-am", "main"])
+  assert(fails(run(dir, ["merge", "other"])))
+  assert(operation(gd) == Operation.Merge)
+  assert_eq(continue_args(Operation.Merge), ["merge", "--continue"])
+  git(dir, abort_args(Operation.Merge))
+  assert(operation(gd) == Operation.Nothing)
+  cleanup(dir)
+}
+
+fn fails(r: Result[Vec[u8], String]): bool {
+  return match r {
+    Result.Ok(_) => false
+    Result.Err(_) => true
+  }
+}

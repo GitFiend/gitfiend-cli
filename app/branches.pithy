@@ -1,0 +1,318 @@
+// The branches view: local and remote branches, with what each tracks.
+// Branches are checked out, made, deleted, merged and rebased onto here.
+
+import "gitfiend/git"
+import "gitfiend/term" { Key, KeyEvent, MouseKind, fg, with_bg, with_bold }
+
+// A row of the list: a section's heading, or a branch.
+struct BranchRow {
+  heading: String
+  branch: i64
+}
+
+struct BranchesView {
+  open: bool
+  repo: String
+  job: Option[git.Job]
+  branches: Vec[git.Branch]
+  rows: Vec[BranchRow]
+  selected: i64
+  top: i64
+  // After a reload, select this branch again if it is still there.
+  keep: String
+}
+
+fn closed_branches(): BranchesView {
+  return BranchesView {
+    open: false,
+    repo: "",
+    job: Option.None,
+    branches: [],
+    rows: [],
+    selected: 0,
+    top: 0,
+    keep: "",
+  }
+}
+
+fn open_branches(repo: String): BranchesView {
+  var v = closed_branches()
+  v.open = true
+  v.repo = repo
+  reload_branches(mut v)
+  return v
+}
+
+// Loads the branches again, as after a change. Gives an error to show.
+fn reload_branches(mut v: BranchesView): String {
+  match v.job {
+    Option.Some(j) => j.cancel()
+    Option.None => {}
+  }
+  v.job = Option.None
+  match selected_branch(v) {
+    Option.Some(b) => v.keep = b.name
+    Option.None => {}
+  }
+  match git.start_branches(v.repo) {
+    Result.Ok(j) => v.job = Option.Some(j)
+    Result.Err(e) => return "cannot run git: " + e.message
+  }
+  return ""
+}
+
+fn branches_fds(v: BranchesView): Vec[i32] {
+  return match v.job {
+    Option.Some(j) => j.fds()
+    Option.None => []
+  }
+}
+
+// Reads what the job has written. Gives an error to show.
+fn branches_load(mut v: BranchesView): String {
+  var finished = false
+  match mut v.job {
+    Option.Some(j) => {
+      j.pump()
+      finished = j.done()
+    }
+    Option.None => {}
+  }
+  if !finished {
+    return ""
+  }
+  let Option.Some(j) = v.job else { return "" }
+  v.job = Option.None
+  match j.finish() {
+    Result.Ok(out) => {
+      v.branches = git.parse_branches(out)
+      branch_rows(mut v)
+    }
+    Result.Err(message) => return message
+  }
+  return ""
+}
+
+// Local branches, the current one first, then remote ones.
+fn branch_rows(mut v: BranchesView) {
+  var local: Vec[BranchRow] = []
+  var remote: Vec[BranchRow] = []
+  for i of 0..v.branches.len {
+    let b = v.branches[i]
+    let r = BranchRow { heading: "", branch: i }
+    if b.remote {
+      remote.push(r)
+    } else if b.head {
+      local.insert(0, r)
+    } else {
+      local.push(r)
+    }
+  }
+  var rows: Vec[BranchRow] = []
+  if local.len > 0 {
+    rows.push(BranchRow { heading: "Local (" + local.len.str() + ")", branch: -1 })
+    for r of local {
+      rows.push(r)
+    }
+  }
+  if remote.len > 0 {
+    rows.push(BranchRow { heading: "Remote (" + remote.len.str() + ")", branch: -1 })
+    for r of remote {
+      rows.push(r)
+    }
+  }
+  v.rows = rows
+  v.selected = 0
+  for i of 0..rows.len {
+    let at = rows[i].branch
+    if at >= 0 && (v.branches[at].name == v.keep || (v.keep.len == 0 && v.branches[at].head)) {
+      v.selected = i
+    }
+  }
+  select_branch(mut v, 0)
+}
+
+// Moves the selection by `by` rows, past headings.
+fn select_branch(mut v: BranchesView, by: i64) {
+  if v.rows.len == 0 {
+    return
+  }
+  let step: i64 = if by < 0 { -1 } else { 1 }
+  var i = clamp(v.selected + by, 0, v.rows.len - 1)
+  while i >= 0 && i < v.rows.len && v.rows[i].branch < 0 {
+    i += step
+  }
+  if i < 0 || i >= v.rows.len {
+    // Past the end there was only a heading: look the other way.
+    i = clamp(v.selected + by, 0, v.rows.len - 1)
+    while i >= 0 && i < v.rows.len && v.rows[i].branch < 0 {
+      i -= step
+    }
+  }
+  if i >= 0 && i < v.rows.len {
+    v.selected = i
+  }
+}
+
+fn selected_branch(v: BranchesView): Option[git.Branch] {
+  if v.selected >= v.rows.len || v.rows[v.selected].branch < 0 {
+    return Option.None
+  }
+  return Option.Some(v.branches[v.rows[v.selected].branch])
+}
+
+fn current_branch(v: BranchesView): String {
+  for b of v.branches {
+    if b.head {
+      return b.name
+    }
+  }
+  return ""
+}
+
+fn branches_key(mut v: BranchesView, k: KeyEvent, page: i64): Action {
+  match k.key {
+    Key.Char('q') | Key.Char('h') | Key.Esc | Key.Left => return Action.Close
+    Key.Char('j') | Key.Down => select_branch(mut v, 1)
+    Key.Char('k') | Key.Up => select_branch(mut v, -1)
+    Key.PageDown => select_branch(mut v, page)
+    Key.PageUp => select_branch(mut v, -page)
+    Key.Char('g') | Key.Home => select_branch(mut v, -v.rows.len)
+    Key.Char('G') | Key.End => select_branch(mut v, v.rows.len)
+    _ => {}
+  }
+  let Option.Some(b) = selected_branch(v) else { return Action.Nothing }
+  let current = current_branch(v)
+  return match k.key {
+    Key.Enter | Key.Char(' ') => {
+      if b.head {
+        Action.Nothing
+      } else {
+        Action.Checkout(b, v.branches)
+      }
+    }
+    Key.Char('o') | Key.Char('l') | Key.Right => Action.Show(b.id)
+    Key.Char('n') => Action.Ask(Ask.NewBranch(b.name, b.name))
+    Key.Char('d') => {
+      if b.head {
+        Action.Say("cannot delete " + b.name + ": it is checked out")
+      } else {
+        Action.Ask(Ask.Delete(b))
+      }
+    }
+    Key.Char('m') => onto_current("merge", b, current)
+    Key.Char('r') => onto_current("rebase", b, current)
+    _ => Action.Nothing
+  }
+}
+
+// Merges `b` into the current branch, or rebases the current branch onto
+// it, once the user says yes.
+fn onto_current(verb: String, b: git.Branch, current: String): Action {
+  if b.head {
+    return Action.Say("pick a branch other than the current one to " + verb)
+  }
+  if current.len == 0 {
+    return Action.Say("HEAD is not on a branch")
+  }
+  let question = if verb == "merge" { "Merge " + b.name + " into " + current } else { "Rebase " + current + " onto " + b.name }
+  return Action.Ask(Ask.Run(question, [verb, b.name]))
+}
+
+fn branches_mouse(mut v: BranchesView, kind: MouseKind, y: i64) {
+  match kind {
+    MouseKind.ScrollUp => select_branch(mut v, -3)
+    MouseKind.ScrollDown => select_branch(mut v, 3)
+    MouseKind.Press(0) => {
+      let row = y - 1 + v.top
+      if y >= 1 && row < v.rows.len && v.rows[row].branch >= 0 {
+        v.selected = row
+      }
+    }
+    _ => {}
+  }
+}
+
+// ---- drawing ----
+
+fn draw_branches(mut b: term.Buffer, mut v: BranchesView) {
+  b.clear()
+  let w = b.width
+  let h = b.height
+  let list_h = h - 2
+  if v.selected < v.top {
+    v.top = v.selected
+  }
+  if list_h > 0 && v.selected >= v.top + list_h {
+    v.top = v.selected - list_h + 1
+  }
+  // Keep the first heading in view when the top rows fit.
+  if v.top == 1 && v.selected < list_h {
+    v.top = 0
+  }
+  let bar = with_bg(fg(TEXT), BAR)
+  b.fill(0, 0, w, 1, bar)
+  let x = b.put(1, 0, w, "Branches", with_bold(bar))
+  let current = current_branch(v)
+  let on = if current.len > 0 { "on " + current } else { "HEAD detached" }
+  b.put(x + 2, 0, w, on, with_bg(fg(BRANCH), BAR))
+  if v.job != Option.None && v.rows.len == 0 {
+    b.put(2, 2, w, "Loading…", fg(DIM))
+  }
+  for row of 0..list_h {
+    let i = v.top + row
+    if i >= v.rows.len {
+      break
+    }
+    draw_branch_row(mut b, v, i, row + 1)
+  }
+  b.fill(0, h - 1, w, 1, bar)
+  b.put(1, h - 1, w, "enter checkout · n new · d delete · m merge · r rebase onto · o show · f fetch · p pull · P push · esc back", with_bg(fg(DIM), BAR))
+}
+
+fn draw_branch_row(mut b: term.Buffer, v: BranchesView, i: i64, y: i64) {
+  let w = b.width
+  let r = v.rows[i]
+  if r.branch < 0 {
+    b.put(1, y, w, r.heading, with_bold(fg(DIM)))
+    return
+  }
+  let br = v.branches[r.branch]
+  var base = fg(TEXT)
+  if i == v.selected {
+    base = with_bg(base, SELECTED)
+    b.fill(0, y, w, 1, base)
+  }
+  if br.head {
+    b.put(2, y, w, "●", with_fg(base, BRANCH))
+  }
+  let name_style = if br.head { with_bold(with_fg(base, BRANCH)) } else if br.remote { with_fg(base, REMOTE) } else { base }
+  // The date on the right, the subject in what is left.
+  let date = ago(br.time)
+  let date_x = w - 1 - 4
+  b.put(date_x + 4 - term.text_width(date), y, w, date, with_fg(base, DIM))
+  var x = b.put(4, y, date_x - 1, br.name, name_style)
+  let sync = sync_text(br)
+  if sync.len > 0 {
+    x = b.put(x + 1, y, date_x - 1, sync, with_fg(base, if br.gone { ERROR } else { TAG }))
+  }
+  if br.upstream.len > 0 {
+    x = b.put(x + 1, y, date_x - 1, "→ " + br.upstream, with_fg(base, DIM))
+  }
+  b.put(x + 2, y, date_x - 1, br.subject, with_fg(base, DIM))
+}
+
+// How a branch stands against its upstream: `↑2 ↓1`, or `gone`.
+fn sync_text(b: git.Branch): String {
+  if b.gone {
+    return "gone"
+  }
+  var parts: Vec[String] = []
+  if b.ahead > 0 {
+    parts.push("↑" + b.ahead.str())
+  }
+  if b.behind > 0 {
+    parts.push("↓" + b.behind.str())
+  }
+  return parts.join(" ")
+}

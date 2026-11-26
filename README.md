@@ -1,3 +1,19 @@
 # GitFiend CLI
 
 A terminal version of GitFiend, written in Pithy. See [docs/plan.md](docs/plan.md).
+
+```
+pithy build . -o gitfiend
+cd some/repo && path/to/gitfiend
+```
+
+## Keys
+
+| View | Keys |
+| --- | --- |
+| Log | `j`/`k` move, `enter` open a commit, `s` changes, `b` branches, `n` new branch at the commit, `i` rebase the commits after it interactively, `r` reload, `q` quit |
+| Log and branches | `f` fetch, `p` pull, `P` push (setting an upstream the first time) |
+| Branches | `enter` check out, `n` new branch, `d` delete, `m` merge into the current branch, `r` rebase the current branch onto it, `o` show in the log, `esc` back |
+| Changes | `space` stage or unstage a file or hunk, `a`/`u` stage or unstage all, `tab` switch to hunks, `c` commit; after a stopped merge or rebase, `C` continue and `A` abort |
+
+Fetch, pull, push, merge, rebase and commit hand the terminal to git, so passwords, `$EDITOR` and hooks work as they do in a shell.

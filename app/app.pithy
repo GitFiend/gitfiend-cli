@@ -1,7 +1,8 @@
 // The application: a log of the repository's commits with their graph,
-// loaded as git writes it.
+// loaded as git writes it, and the views opened from it.
 
 import "os"
+import "string"
 import "time"
 import "gitfiend/git"
 import "gitfiend/graph"
@@ -24,18 +25,56 @@ const MAX_COMMITS = 2000
 // The widest the graph may be, in cells; wider graphs are cut off.
 const GRAPH_MAX = 24
 
+// What a view asks the application to do.
+enum Action {
+  Nothing
+  // Close the view.
+  Close
+  // Run git with these arguments on the terminal, then load everything
+  // again. For commands that may ask for a password or open `$EDITOR`.
+  Run(Vec[String])
+  Ask(Ask)
+  // Check out a branch, given every branch.
+  Checkout(git.Branch, Vec[git.Branch])
+  // Select the commit with this id in the log.
+  Show(String)
+  // Say why something cannot be done.
+  Say(String)
+}
+
+// A question on the bottom line, answered before something is done.
+enum Ask {
+  // The name of a new branch at a commit or branch, and how to show it.
+  NewBranch(String, String)
+  Delete(git.Branch)
+  // Delete a branch that is not merged.
+  ForceDelete(git.Branch)
+  // Run git with the arguments on the terminal, if the answer is yes.
+  Run(String, Vec[String])
+}
+
 struct App {
   repo: String
+  git_dir: String
   commits: Vec[git.Commit]
   graph: graph.Graph
   rows: Map[String, i64]
   job: Option[git.LogJob]
   view: CommitView
   status: StatusView
-  // Set by the status view's `c`: run `git commit` on the terminal.
-  commit_now: bool
-  // An error to show in place of the status line.
+  branches: BranchesView
+  // The question being asked, and the text typed in answer.
+  ask: Option[Ask]
+  answer: String
+  // Git arguments to run on the terminal, which `handle` cannot reach.
+  run_next: Vec[String]
+  // A message for the bottom line, until the next key.
+  notice: String
+  notice_error: bool
+  // An error from loading the log, in place of the log's status line.
   error: String
+  // Select this commit once it is loaded.
+  keep_id: String
   selected: i64
   top: i64
   running: bool
@@ -43,16 +82,30 @@ struct App {
 
 // Runs the application on the repository at `repo`. Returns the exit status.
 pub fn run(repo: String): i32 {
+  let git_dir = match git.git_dir(repo) {
+    Result.Ok(d) => d
+    Result.Err(e) => {
+      os.eprint("gitfiend: " + e)
+      return 1
+    }
+  }
   var app = App {
     repo: repo,
+    git_dir: git_dir,
     commits: [],
     graph: graph.layout([], []),
     rows: [],
     job: Option.None,
     view: closed_view(),
     status: closed_status(),
-    commit_now: false,
+    branches: closed_branches(),
+    ask: Option.None,
+    answer: "",
+    run_next: [],
+    notice: "",
+    notice_error: false,
     error: "",
+    keep_id: "",
     selected: 0,
     top: 0,
     running: true,
@@ -76,15 +129,19 @@ pub fn run(repo: String): i32 {
       draw_status(mut t.frame, app.status)
     } else if app.view.open {
       draw_view(mut t.frame, app.view)
+    } else if app.branches.open {
+      draw_branches(mut t.frame, mut app.branches)
     } else {
       draw(mut t.frame, mut app)
     }
+    draw_bottom(mut t.frame, app)
     t.present()
     let Option.Some(e) = t.wait(watched(app), -1) else { continue }
     handle(mut app, e, t.frame.height - 2)
-    if app.commit_now {
-      app.commit_now = false
-      commit(mut t, mut app)
+    if app.run_next.len > 0 {
+      let args = app.run_next
+      app.run_next = []
+      run_git(mut t, mut app, args)
     }
   }
   t.close()
@@ -94,6 +151,9 @@ pub fn run(repo: String): i32 {
 fn watched(app: App): Vec[i32] {
   var fds = view_fds(app.view)
   for fd of status_fds(app.status) {
+    fds.push(fd)
+  }
+  for fd of branches_fds(app.branches) {
     fds.push(fd)
   }
   match app.job {
@@ -108,57 +168,240 @@ fn watched(app: App): Vec[i32] {
 }
 
 fn handle(mut app: App, e: Event, page: i64) {
-  if app.status.open {
-    match e {
-      Event.Ready(_) => {
-        load_more(mut app)
+  match e {
+    Event.Ready(_) => {
+      load_more(mut app)
+      if app.status.open {
         status_load(mut app.status)
       }
-      Event.Key(k) => {
-        match status_key(mut app.status, k, page) {
-          Action.Close => app.status = closed_status()
-          Action.Commit => app.commit_now = true
-          Action.Nothing => {}
-        }
-      }
-      Event.Mouse(m) => status_mouse(mut app.status, m.kind, m.x, m.y, list_width(app_width()), page)
-      _ => {}
-    }
-    return
-  }
-  if app.view.open {
-    match e {
-      Event.Ready(_) => {
-        load_more(mut app)
+      if app.view.open {
         view_load(mut app.view)
       }
-      Event.Key(k) => {
-        if !view_key(mut app.view, k, page) {
-          app.view = closed_view()
-        }
+      if app.branches.open {
+        say_error(mut app, branches_load(mut app.branches))
       }
-      Event.Mouse(m) => view_mouse(mut app.view, m.kind, m.x, m.y, list_width(app_width()), page)
-      _ => {}
+      return
+    }
+    Event.Key(k) => {
+      app.notice = ""
+      if app.ask != Option.None {
+        ask_key(mut app, k)
+        return
+      }
+    }
+    Event.Paste(text) => {
+      if app.ask != Option.None {
+        app.answer += text.replace("\n", " ").trim()
+      }
+      return
+    }
+    _ => {}
+  }
+  let action = if app.status.open {
+    match e {
+      Event.Key(k) => status_key(mut app.status, k, page)
+      Event.Mouse(m) => {
+        status_mouse(mut app.status, m.kind, m.x, m.y, list_width(app_width()), page)
+        Action.Nothing
+      }
+      _ => Action.Nothing
+    }
+  } else if app.view.open {
+    match e {
+      Event.Key(k) => if view_key(mut app.view, k, page) { Action.Nothing } else { Action.Close }
+      Event.Mouse(m) => {
+        view_mouse(mut app.view, m.kind, m.x, m.y, list_width(app_width()), page)
+        Action.Nothing
+      }
+      _ => Action.Nothing
+    }
+  } else if app.branches.open {
+    match e {
+      Event.Key(k) => {
+        let a = remote_key(app, k)
+        if a == Action.Nothing { branches_key(mut app.branches, k, page) } else { a }
+      }
+      Event.Mouse(m) => {
+        branches_mouse(mut app.branches, m.kind, m.y)
+        Action.Nothing
+      }
+      _ => Action.Nothing
+    }
+  } else {
+    match e {
+      Event.Key(k) => {
+        let a = remote_key(app, k)
+        if a == Action.Nothing { key(mut app, k, page) } else { a }
+      }
+      Event.Mouse(m) => {
+        log_mouse(mut app, m.kind, m.y)
+        Action.Nothing
+      }
+      _ => Action.Nothing
+    }
+  }
+  act(mut app, action)
+}
+
+fn act(mut app: App, a: Action) {
+  match a {
+    Action.Nothing => {}
+    Action.Close => {
+      if app.status.open {
+        app.status = closed_status()
+      } else if app.view.open {
+        app.view = closed_view()
+      } else if app.branches.open {
+        app.branches = closed_branches()
+      }
+    }
+    Action.Run(args) => app.run_next = args
+    Action.Ask(q) => {
+      app.ask = Option.Some(q)
+      app.answer = ""
+    }
+    Action.Checkout(b, all) => done(mut app, git.checkout(app.repo, b, all), "Switched to " + b.local_name())
+    Action.Show(id) => {
+      app.branches = closed_branches()
+      show(mut app, id)
+    }
+    Action.Say(message) => say_error(mut app, message)
+  }
+}
+
+// The keys for the remote that work in the log and the branches view.
+fn remote_key(app: App, k: KeyEvent): Action {
+  return match k.key {
+    Key.Char('f') => Action.Run(["fetch", "--all", "--prune"])
+    Key.Char('p') => Action.Run(["pull"])
+    Key.Char('P') => {
+      let s = match git.head_status(app.repo) {
+        Result.Ok(s) => s
+        Result.Err(e) => return Action.Say(e)
+      }
+      match git.push_args(s, git.remotes(app.repo)) {
+        Result.Ok(args) => Action.Run(args)
+        Result.Err(why) => Action.Say(why)
+      }
+    }
+    _ => Action.Nothing
+  }
+}
+
+fn ask_key(mut app: App, k: KeyEvent) {
+  let Option.Some(q) = app.ask else { return }
+  let typing = match q {
+    Ask.NewBranch(_, _) => true
+    _ => false
+  }
+  if k.key == Key.Esc || (k.ctrl && k.key == Key.Char('c')) {
+    app.ask = Option.None
+    return
+  }
+  if !typing {
+    app.ask = Option.None
+    if k.key == Key.Char('y') || k.key == Key.Char('Y') {
+      answer(mut app, q, "")
     }
     return
   }
-  match e {
-    Event.Ready(_) => load_more(mut app)
-    Event.Key(k) => key(mut app, k, page)
-    Event.Mouse(m) => {
-      match m.kind {
-        MouseKind.ScrollUp => move(mut app, -3)
-        MouseKind.ScrollDown => move(mut app, 3)
-        MouseKind.Press(0) => {
-          let row = m.y - 1 + app.top
-          if m.y >= 1 && row < app.commits.len {
-            app.selected = row
-          }
-        }
-        _ => {}
+  match k.key {
+    Key.Enter => {
+      app.ask = Option.None
+      answer(mut app, q, app.answer.trim())
+    }
+    Key.Backspace => app.answer = drop_last_char(app.answer)
+    Key.Char(c) if !k.ctrl && !k.alt => app.answer += term.char_str(c)
+    _ => {}
+  }
+}
+
+fn drop_last_char(s: String): String {
+  let b = s as Vec[u8]
+  var n = b.len
+  while n > 0 {
+    n -= 1
+    // A byte that does not continue a character starts one.
+    if b[n] & 0xC0 != 0x80 {
+      break
+    }
+  }
+  return s.slice(0, n)
+}
+
+fn answer(mut app: App, q: Ask, text: String) {
+  match q {
+    Ask.NewBranch(at, _) => {
+      if text.len > 0 {
+        done(mut app, git.create_branch(app.repo, text, at), "Made " + text + " and switched to it")
       }
     }
-    _ => {}
+    Ask.Delete(b) => {
+      if b.remote {
+        app.run_next = git.delete_args(b, false)
+        return
+      }
+      match git.run(app.repo, git.delete_args(b, false)) {
+        Result.Ok(_) => done(mut app, Result.Ok(()), "Deleted " + b.name)
+        Result.Err(e) => {
+          if e.contains("not fully merged") {
+            act(mut app, Action.Ask(Ask.ForceDelete(b)))
+          } else {
+            say_error(mut app, e)
+          }
+        }
+      }
+    }
+    Ask.ForceDelete(b) => {
+      let r: Result[(), String] = match git.run(app.repo, git.delete_args(b, true)) {
+        Result.Ok(_) => Result.Ok(())
+        Result.Err(e) => Result.Err(e)
+      }
+      done(mut app, r, "Deleted " + b.name)
+    }
+    Ask.Run(_, args) => app.run_next = args
+  }
+}
+
+// Shows how a quick command went, and loads everything again if it worked.
+fn done(mut app: App, r: Result[(), String], message: String) {
+  match r {
+    Result.Ok(_) => {
+      app.notice = message
+      app.notice_error = false
+      refresh(mut app)
+    }
+    Result.Err(e) => say_error(mut app, e)
+  }
+}
+
+fn say_error(mut app: App, message: String) {
+  if message.len == 0 {
+    return
+  }
+  // Git's message may run over several lines; the bottom line has one.
+  var parts: Vec[String] = []
+  for line of message.split("\n") {
+    let l = line.trim()
+    if l.len > 0 {
+      parts.push(l)
+    }
+  }
+  app.notice = parts.join(" ")
+  app.notice_error = true
+}
+
+// Selects a commit in the log, now or once it is loaded.
+fn show(mut app: App, id: String) {
+  match app.rows.get(id) {
+    Option.Some(row) => app.selected = row
+    Option.None => {
+      if app.job == Option.None {
+        say_error(mut app, "that commit is not among the " + app.commits.len.str() + " loaded")
+      } else {
+        app.keep_id = id
+      }
+    }
   }
 }
 
@@ -176,6 +419,10 @@ fn load_more(mut app: App) {
   }
   if added > 0 {
     relayout(mut app)
+    if app.keep_id.len > 0 && app.rows.has(app.keep_id) {
+      app.selected = app.rows[app.keep_id]
+      app.keep_id = ""
+    }
   }
   if finished {
     let Option.Some(j) = app.job else { return }
@@ -184,30 +431,59 @@ fn load_more(mut app: App) {
       Result.Err(message) => app.error = message
     }
     app.job = Option.None
+    app.keep_id = ""
   }
 }
 
-// Runs `git commit` on the terminal, which opens `$EDITOR` for the message
-// and runs the hooks, then loads the status and the log again.
-fn commit(mut t: term.Term, mut app: App) {
+// Runs git on the terminal, where it can ask for a password, open
+// `$EDITOR` and run hooks, then loads everything again. If git fails, what
+// it wrote stays on the screen until Enter is pressed.
+fn run_git(mut t: term.Term, mut app: App, args: Vec[String]) {
+  var all = ["git"]
+  for a of args {
+    all.push(a)
+  }
+  let shown = all.join(" ")
   t.suspend()
-  match os.run_attached(["git", "commit"], app.repo) {
-    Result.Ok(0) => {}
-    Result.Ok(_) => pause()
+  os.write_stdout("$ " + shown + "\n")
+  match os.run_attached(all, app.repo) {
+    Result.Ok(0) => {
+      app.notice = shown + ": done"
+      app.notice_error = false
+    }
+    Result.Ok(status) => {
+      pause()
+      say_error(mut app, shown + " failed with status " + status.str())
+    }
     Result.Err(e) => {
       os.eprint("cannot run git: " + e.message)
       pause()
     }
   }
   t.resume()
-  reload(mut app.status)
-  restart_log(mut app)
+  refresh(mut app)
 }
 
 // Leaves what a command wrote on the screen until Enter is pressed.
 fn pause() {
   os.write_stdout("\nPress Enter to go back to gitfiend.")
   let _ = os.read_line()
+}
+
+// Loads the log, and the open views, again after a change.
+fn refresh(mut app: App) {
+  if app.selected < app.commits.len {
+    app.keep_id = app.commits[app.selected].id
+  }
+  let keep = app.keep_id
+  restart_log(mut app)
+  app.keep_id = keep
+  if app.status.open {
+    reload(mut app.status)
+  }
+  if app.branches.open {
+    say_error(mut app, reload_branches(mut app.branches))
+  }
 }
 
 // Loads the log again from the start.
@@ -223,6 +499,7 @@ fn restart_log(mut app: App) {
   app.selected = 0
   app.top = 0
   app.error = ""
+  app.keep_id = ""
   match git.start_log(app.repo, MAX_COMMITS) {
     Result.Ok(j) => app.job = Option.Some(j)
     Result.Err(e) => app.error = "cannot run git: " + e.message
@@ -246,7 +523,7 @@ fn relayout(mut app: App) {
   app.graph = graph.layout(parents, colours)
 }
 
-fn key(mut app: App, k: KeyEvent, page: i64) {
+fn key(mut app: App, k: KeyEvent, page: i64): Action {
   match k.key {
     Key.Char('q') => app.running = false
     Key.Char('c') if k.ctrl => app.running = false
@@ -256,10 +533,50 @@ fn key(mut app: App, k: KeyEvent, page: i64) {
     Key.PageUp => move(mut app, -page)
     Key.Char('g') | Key.Home => move(mut app, -app.commits.len)
     Key.Char('G') | Key.End => move(mut app, app.commits.len)
-    Key.Char('s') => app.status = open_status(app.repo)
+    Key.Char('s') => app.status = open_status(app.repo, app.git_dir)
+    Key.Char('b') => app.branches = open_branches(app.repo)
+    Key.Char('r') => refresh(mut app)
+    _ => {}
+  }
+  if app.selected >= app.commits.len {
+    return Action.Nothing
+  }
+  let c = app.commits[app.selected]
+  let short = c.id.slice(0, 7)
+  return match k.key {
     Key.Enter | Key.Char('l') | Key.Right => {
-      if app.selected < app.commits.len {
-        app.view = open_view(app.repo, app.commits[app.selected])
+      app.view = open_view(app.repo, c)
+      Action.Nothing
+    }
+    Key.Char('n') => Action.Ask(Ask.NewBranch(c.id, short))
+    Key.Char('i') => rebase_after(app, c)
+    _ => Action.Nothing
+  }
+}
+
+// Rebases the commits after `c` interactively. `c` must be on the current
+// branch: rebasing onto another commit would move the branch there.
+fn rebase_after(app: App, c: git.Commit): Action {
+  let short = c.id.slice(0, 7)
+  if !git.is_ancestor(app.repo, c.id) {
+    return Action.Say(short + " is not on the current branch; pick a commit before HEAD to rebase the commits after it")
+  }
+  for r of c.refs {
+    if r.head || r.kind == git.RefKind.Head {
+      return Action.Say("there are no commits after HEAD to rebase")
+    }
+  }
+  return Action.Ask(Ask.Run("Rebase the commits after " + short + " interactively", ["rebase", "--interactive", c.id]))
+}
+
+fn log_mouse(mut app: App, kind: MouseKind, y: i64) {
+  match kind {
+    MouseKind.ScrollUp => move(mut app, -3)
+    MouseKind.ScrollDown => move(mut app, 3)
+    MouseKind.Press(0) => {
+      let row = y - 1 + app.top
+      if y >= 1 && row < app.commits.len {
+        app.selected = row
       }
     }
     _ => {}
@@ -335,7 +652,42 @@ fn draw(mut b: term.Buffer, mut app: App) {
   if app.error.len > 0 {
     b.put(1, h - 1, w, app.error, with_bg(fg(ERROR), BAR))
   } else {
-    b.put(1, h - 1, w, "j/k move · enter open · s changes · g/G top/bottom · q quit", with_bg(fg(DIM), BAR))
+    b.put(1, h - 1, w, "enter open · s changes · b branches · n branch · i rebase -i · f fetch · p pull · P push · q quit", with_bg(fg(DIM), BAR))
+  }
+}
+
+// The question being asked, or a notice, over a view's bottom line.
+fn draw_bottom(mut b: term.Buffer, app: App) {
+  let w = b.width
+  let y = b.height - 1
+  let bar = with_bg(fg(TEXT), BAR)
+  match app.ask {
+    Option.Some(q) => {
+      b.fill(0, y, w, 1, bar)
+      let x = b.put(1, y, w, question(q), with_bold(with_bg(fg(TAG), BAR)))
+      match q {
+        Ask.NewBranch(_, _) => {
+          let end = b.put(x + 1, y, w, app.answer, bar)
+          b.put(end, y, w, " ", with_bg(fg(TEXT), TEXT))
+        }
+        _ => b.put(x + 1, y, w, "y/n", with_bg(fg(DIM), BAR))
+      }
+    }
+    Option.None => {
+      if app.notice.len > 0 {
+        b.fill(0, y, w, 1, bar)
+        b.put(1, y, w, app.notice, with_bg(fg(if app.notice_error { ERROR } else { BRANCH }), BAR))
+      }
+    }
+  }
+}
+
+fn question(q: Ask): String {
+  return match q {
+    Ask.NewBranch(_, at) => "New branch at " + at + ":"
+    Ask.Delete(b) => if b.remote { "Delete " + b.name + " on the remote?" } else { "Delete " + b.name + "?" }
+    Ask.ForceDelete(b) => b.name + " is not merged. Delete it anyway?"
+    Ask.Run(text, _) => text + "?"
   }
 }
 

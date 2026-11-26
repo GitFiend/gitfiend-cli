@@ -1,0 +1,239 @@
+// Branches, local and remote, from `git for-each-ref`; the commands that
+// change them; and what the repository is in the middle of.
+
+import "os"
+import "string"
+
+pub struct Branch {
+  // Without `refs/heads/` or `refs/remotes/`: `main`, `origin/main`.
+  pub name: String
+  pub remote: bool
+  pub id: String
+  // The branch it tracks, such as `origin/main`, or empty.
+  pub upstream: String
+  pub ahead: i64
+  pub behind: i64
+  // The upstream was deleted on the remote.
+  pub gone: bool
+  // The branch `HEAD` is on.
+  pub head: bool
+  // When its commit was made, in seconds since 1970.
+  pub time: i64
+  pub subject: String
+}
+
+// Fields are separated by the unit separator, and each record ends in a
+// zero byte, which `for-each-ref` follows with a newline.
+const REF_FORMAT = "--format=%(refname)%1f%(objectname)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(HEAD)%1f%(committerdate:unix)%1f%(contents:subject)%00"
+
+// Starts listing the branches, the most recently changed first.
+pub fn start_branches(repo: String): Result[Job, os.Error] {
+  return start(repo, ["for-each-ref", "--sort=-committerdate", REF_FORMAT, "refs/heads", "refs/remotes"])
+}
+
+// What `start_branches`'s job wrote. A remote's `HEAD`, which only names
+// the branch a clone checked out, is left out.
+pub fn parse_branches(out: Vec[u8]): Vec[Branch] {
+  var bs: Vec[Branch] = []
+  for record of string.from_utf8_lossy(out).split("\x00") {
+    let r = record.trim()
+    if r.len == 0 {
+      continue
+    }
+    let f = r.split("\x1f")
+    if f.len < 7 {
+      continue
+    }
+    let full = f[0]
+    var b = Branch {
+      name: "",
+      remote: false,
+      id: f[1],
+      upstream: f[2],
+      ahead: 0,
+      behind: 0,
+      gone: false,
+      head: f[4] == "*",
+      time: int(f[5]),
+      subject: f[6],
+    }
+    if full.starts_with("refs/heads/") {
+      b.name = full.slice(11, full.len)
+    } else if full.starts_with("refs/remotes/") {
+      b.name = full.slice(13, full.len)
+      b.remote = true
+      if b.name.ends_with("/HEAD") {
+        continue
+      }
+    } else {
+      continue
+    }
+    track(mut b, f[3])
+    bs.push(b)
+  }
+  return bs
+}
+
+// `ahead 2, behind 1`, `gone`, or nothing.
+fn track(mut b: Branch, text: String) {
+  for part of text.split(", ") {
+    if part == "gone" {
+      b.gone = true
+    } else if part.starts_with("ahead ") {
+      b.ahead = int(part.slice(6, part.len))
+    } else if part.starts_with("behind ") {
+      b.behind = int(part.slice(7, part.len))
+    }
+  }
+}
+
+// The name a remote branch has without its remote: `feature` for
+// `origin/feature`.
+pub fn local_name(b: Branch): String {
+  if !b.remote {
+    return b.name
+  }
+  let Option.Some(at) = b.name.find("/") else { return b.name }
+  return b.name.slice(at + 1, b.name.len)
+}
+
+// The arguments that check a branch out. A remote branch is checked out
+// through a local branch of the same name, which is made to track it if
+// there is none yet.
+pub fn checkout_args(b: Branch, branches: Vec[Branch]): Vec[String] {
+  if !b.remote {
+    return ["switch", b.name]
+  }
+  let name = b.local_name()
+  for other of branches {
+    if !other.remote && other.name == name {
+      return ["switch", name]
+    }
+  }
+  return ["switch", "--track", b.name]
+}
+
+pub fn checkout(repo: String, b: Branch, branches: Vec[Branch]): Result[(), String] {
+  return done_ok(run(repo, checkout_args(b, branches)))
+}
+
+// Makes a branch at a commit or branch and checks it out. It tracks
+// nothing, even when made from a remote branch, so that its first push
+// makes a branch of its own name rather than going to that one.
+pub fn create_branch(repo: String, name: String, at: String): Result[(), String] {
+  return done_ok(run(repo, ["switch", "--no-track", "-c", name, at]))
+}
+
+// Deletes a local branch, or a remote one on its remote. Without `force`,
+// git refuses to delete a local branch that is not merged.
+pub fn delete_args(b: Branch, force: bool): Vec[String] {
+  if b.remote {
+    let Option.Some(at) = b.name.find("/") else { return ["branch", "-d", "-r", b.name] }
+    return ["push", b.name.slice(0, at), "--delete", b.name.slice(at + 1, b.name.len)]
+  }
+  return ["branch", if force { "-D" } else { "-d" }, b.name]
+}
+
+// Whether the commit is `HEAD` or comes before it.
+pub fn is_ancestor(repo: String, id: String): bool {
+  return match run(repo, ["merge-base", "--is-ancestor", id, "HEAD"]) {
+    Result.Ok(_) => true
+    Result.Err(_) => false
+  }
+}
+
+// The remotes the repository has.
+pub fn remotes(repo: String): Vec[String] {
+  let Result.Ok(out) = run(repo, ["remote"]) else { return [] }
+  return string.from_utf8_lossy(out).words()
+}
+
+// The arguments that push the current branch: plainly when it tracks a
+// branch, or else to the one remote, or `origin`, setting it as upstream.
+pub fn push_args(s: Status, remotes: Vec[String]): Result[Vec[String], String] {
+  if s.branch.len == 0 {
+    return Result.Err("HEAD is not on a branch, so there is nothing to push")
+  }
+  if s.upstream.len > 0 {
+    return Result.Ok(["push"])
+  }
+  var remote = ""
+  if remotes.len == 1 {
+    remote = remotes[0]
+  } else if remotes.contains("origin") {
+    remote = "origin"
+  }
+  if remote.len == 0 {
+    let why = if remotes.len == 0 { "the repository has no remote" } else { "there is more than one remote and none is called origin" }
+    return Result.Err(s.branch + " tracks no branch, and " + why)
+  }
+  return Result.Ok(["push", "--set-upstream", remote, s.branch])
+}
+
+// The status of the working tree without untracked files: enough to know
+// the branch and its upstream.
+pub fn head_status(repo: String): Result[Status, String] {
+  let out = try run(repo, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no"])
+  return Result.Ok(parse_status(out))
+}
+
+// What a stopped command left the repository in the middle of, which
+// `continue_args` and `abort_args` finish or undo.
+pub enum Operation {
+  Nothing
+  Rebase
+  Merge
+  CherryPick
+  Revert
+}
+
+// The repository's git directory, as an absolute path.
+pub fn git_dir(repo: String): Result[String, String] {
+  let out = try run(repo, ["rev-parse", "--absolute-git-dir"])
+  return Result.Ok(string.from_utf8_lossy(out).trim())
+}
+
+pub fn operation(git_dir: String): Operation {
+  if git_dir.len == 0 {
+    return Operation.Nothing
+  }
+  let at = fn(name: String): bool { return os.exists(git_dir + "/" + name) }
+  if at("rebase-merge") || at("rebase-apply") {
+    return Operation.Rebase
+  }
+  if at("MERGE_HEAD") {
+    return Operation.Merge
+  }
+  if at("CHERRY_PICK_HEAD") {
+    return Operation.CherryPick
+  }
+  if at("REVERT_HEAD") {
+    return Operation.Revert
+  }
+  return Operation.Nothing
+}
+
+pub fn operation_name(op: Operation): String {
+  return match op {
+    Operation.Nothing => ""
+    Operation.Rebase => "rebase"
+    Operation.Merge => "merge"
+    Operation.CherryPick => "cherry-pick"
+    Operation.Revert => "revert"
+  }
+}
+
+pub fn continue_args(op: Operation): Vec[String] {
+  return [op.operation_name(), "--continue"]
+}
+
+pub fn abort_args(op: Operation): Vec[String] {
+  return [op.operation_name(), "--abort"]
+}
+
+fn int(s: String): i64 {
+  return match s.parse_int() {
+    Option.Some(n) => n
+    Option.None => 0
+  }
+}

@@ -65,7 +65,8 @@ Roughly in the order the app will hit them. They are fixed in Pithy as they come
 6. **Found while building `term`, and fixed in Pithy:** a trap ran no cleanup, so it left the terminal raw and its message unseen (now a package's C side registers `pithy_on_trap`), and strings had no escape for ESC (now `\x1b`, up to `\x7f`).
 7. **Found in step 3, not fixed yet:** `()` is not a pattern, so `Result.Ok(()) =>` must be written `Result.Ok(_) =>`; there are no tuples, so a function giving two things needs a struct or two functions.
 8. **Found in step 5, fixed in Pithy:** `assert(false)` did not count as leaving a block, so a `let ... else` needed a `return` after it. Now a block also leaves through `assert(false)`, a call of a function that returns `never` (such as `os.exit`), and `while true` with no `break`; a line after one that leaves is an error.
-9. **Later:** callbacks (phase 5 step 5) and threads (phase 8). Neither blocks the first version.
+9. **Found in step 6, not fixed yet:** a `match` used as a value takes its type from its first arm, so `Result.Ok(())` there cannot get its error type from a later `Result.Err(e)` and needs `let r: Result[(), String] =`; `Option` has no `unwrap_or`, so a default needs a `match` or a helper; `String` has `trim` but no `trim_start`.
+10. **Later:** callbacks (phase 5 step 5) and threads (phase 8). Neither blocks the first version.
 
 ## Layout
 
@@ -87,5 +88,5 @@ One module, with packages:
 3. [x] Process spawning and `from_utf8` in Pithy's std; a streaming `git log` list with a commit graph in box-drawing characters, ported from gitfiend3.
 4. [x] Commit diff view with the Stage A highlighter.
 5. [x] Status view: stage and unstage files and hunks; commit through `$EDITOR`.
-6. [ ] Branches and refs; fetch, push and rebase by handing the terminal to git.
+6. [x] Branches and refs; fetch, push and rebase by handing the terminal to git.
 7. [ ] Measure. Bind libgit2 for slow queries, or add tree-sitter, only where clearly needed.
