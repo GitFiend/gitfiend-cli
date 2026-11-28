@@ -3,7 +3,7 @@
 A terminal version of GitFiend, written in Pithy. See [docs/plan.md](docs/plan.md).
 
 ```
-pithy build . -o gitfiend
+pithy build
 cd some/repo && path/to/gitfiend
 ```
 
