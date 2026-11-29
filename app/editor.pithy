@@ -1,0 +1,154 @@
+// A text being edited, with a cursor: the commit message in the status
+// view. Lines are not wrapped.
+
+import "gitfiend/term"
+
+struct Editor {
+  text: String
+  // A byte offset into `text`, at the start of a character.
+  at: i64
+  // The column that up and down keep to, through shorter lines, or -1
+  // after any other key.
+  goal: i64
+}
+
+// Where the cursor is drawn: its line, and its column in that line.
+struct Pos {
+  line: i64
+  col: i64
+}
+
+fn editor(text: String): Editor {
+  return Editor { text: text, at: text.len, goal: -1 }
+}
+
+fn insert(mut e: Editor, s: String) {
+  e.goal = -1
+  e.text = e.text.slice(0, e.at) + s + e.text.slice(e.at, e.text.len)
+  e.at += s.len
+}
+
+fn backspace(mut e: Editor) {
+  e.goal = -1
+  let from = char_before(e.text, e.at)
+  e.text = e.text.slice(0, from) + e.text.slice(e.at, e.text.len)
+  e.at = from
+}
+
+fn delete_forward(mut e: Editor) {
+  e.goal = -1
+  let to = char_after(e.text, e.at)
+  e.text = e.text.slice(0, e.at) + e.text.slice(to, e.text.len)
+}
+
+fn left(mut e: Editor) {
+  e.goal = -1
+  e.at = char_before(e.text, e.at)
+}
+
+fn right(mut e: Editor) {
+  e.goal = -1
+  e.at = char_after(e.text, e.at)
+}
+
+fn home(mut e: Editor) {
+  e.goal = -1
+  e.at = line_start(e.text, e.at)
+}
+
+fn end(mut e: Editor) {
+  e.goal = -1
+  e.at = line_end(e.text, e.at)
+}
+
+// Up and down keep the cursor's column, or go to the end of a shorter line.
+fn up(mut e: Editor) {
+  let start = line_start(e.text, e.at)
+  if start == 0 {
+    e.at = 0
+    e.goal = -1
+    return
+  }
+  e.goal = goal(e)
+  e.at = at_column(e.text, line_start(e.text, start - 1), e.goal)
+}
+
+fn down(mut e: Editor) {
+  let stop = line_end(e.text, e.at)
+  if stop == e.text.len {
+    e.at = stop
+    e.goal = -1
+    return
+  }
+  e.goal = goal(e)
+  e.at = at_column(e.text, stop + 1, e.goal)
+}
+
+fn goal(e: Editor): i64 {
+  return if e.goal >= 0 { e.goal } else { cursor(e).col }
+}
+
+fn cursor(e: Editor): Pos {
+  var line: i64 = 0
+  for i of 0..e.at {
+    if e.text[i] == '\n' {
+      line += 1
+    }
+  }
+  return Pos { line: line, col: term.text_width(e.text.slice(line_start(e.text, e.at), e.at)) }
+}
+
+// The start of the character before byte `at`.
+fn char_before(s: String, at: i64): i64 {
+  var i = at
+  while i > 0 {
+    i -= 1
+    if s[i] & 0xC0 != 0x80 {
+      break
+    }
+  }
+  return i
+}
+
+// The start of the character after the one at byte `at`.
+fn char_after(s: String, at: i64): i64 {
+  if at >= s.len {
+    return s.len
+  }
+  var i = at + 1
+  while i < s.len && s[i] & 0xC0 == 0x80 {
+    i += 1
+  }
+  return i
+}
+
+fn line_start(s: String, at: i64): i64 {
+  var i = at
+  while i > 0 && s[i - 1] != '\n' {
+    i -= 1
+  }
+  return i
+}
+
+fn line_end(s: String, at: i64): i64 {
+  var i = at
+  while i < s.len && s[i] != '\n' {
+    i += 1
+  }
+  return i
+}
+
+// The byte in the line starting at `start` that is `col` columns in, or
+// the line's end.
+fn at_column(s: String, start: i64, col: i64): i64 {
+  let stop = line_end(s, start)
+  var i = start
+  while i < stop {
+    let next = char_after(s, i)
+    if term.text_width(s.slice(start, next)) > col {
+      break
+    }
+    i = next
+  }
+  return i
+}

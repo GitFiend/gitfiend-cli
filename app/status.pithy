@@ -1,18 +1,26 @@
 // The status view: the working tree's changes, unstaged and staged, with
 // the diff of the file selected. Files and single hunks are staged and
-// unstaged here, and `c` commits through `git commit` and `$EDITOR`. When
-// a merge or rebase has stopped, `C` continues it and `A` aborts it.
+// unstaged here. The first entry, "Message", is the commit message, kept in
+// the git directory until it is committed; `c` commits with it, or through
+// `$EDITOR` when it is empty. When a merge or rebase has stopped, `C`
+// continues it and `A` aborts it.
 
+import "os"
 import "string"
 import "gitfiend/git"
 import "gitfiend/term" { Color, Key, KeyEvent, MouseKind, Style, fg, with_bg, with_bold, with_reverse }
 
-// A row of the list: a section's heading, or a file of a section.
+// A row of the list: a section's heading, a file of a section, or the
+// message.
 struct Row {
   heading: String
   staged: bool
+  // The file's index in the status's entries, or `HEADING` or `MESSAGE`.
   entry: i64
 }
+
+const HEADING = -1
+const MESSAGE = -2
 
 struct StatusView {
   open: bool
@@ -33,6 +41,9 @@ struct StatusView {
   // Keys go to the diff, to pick and stage hunks, rather than the list.
   in_diff: bool
   hunk: i64
+  // The commit message, and whether keys go to it.
+  msg: Editor
+  editing: bool
   message: String
   // After a reload, select this file again if it is still there, or else
   // the row at the same place.
@@ -57,6 +68,8 @@ fn closed_status(): StatusView {
     scroll: 0,
     in_diff: false,
     hunk: 0,
+    msg: editor(""),
+    editing: false,
     message: "",
     keep_path: "",
     keep_staged: false,
@@ -68,8 +81,91 @@ fn open_status(repo: String, git_dir: String): StatusView {
   v.open = true
   v.repo = repo
   v.git_dir = git_dir
+  v.msg = editor(read_message(git_dir))
+  // Open on the first file, after the message and a heading.
+  v.selected = 2
   reload(mut v)
   return v
+}
+
+// ---- the message ----
+
+fn message_path(git_dir: String): String {
+  return git_dir + "/gitfiend-message"
+}
+
+// The commit message being written, or "" for none.
+fn read_message(git_dir: String): String {
+  return match os.read_file(message_path(git_dir)) {
+    Result.Ok(text) => text
+    Result.Err(_) => ""
+  }
+}
+
+// Keeps the message for when gitfiend is next opened, until it is committed.
+fn save_message(mut v: StatusView) {
+  let path = message_path(v.git_dir)
+  let r = if v.msg.text.trim().len == 0 {
+    if os.exists(path) { os.remove(path) } else { Result.Ok(()) }
+  } else {
+    os.write_file(path, v.msg.text)
+  }
+  match r {
+    Result.Ok(_) => {}
+    Result.Err(e) => v.message = "cannot save the message: " + e.message
+  }
+}
+
+// Forgets the message, once it has been committed.
+fn clear_message(git_dir: String) {
+  let path = message_path(git_dir)
+  if os.exists(path) {
+    let _ = os.remove(path)
+  }
+}
+
+fn on_message(v: StatusView): bool {
+  return v.selected < v.rows.len && v.rows[v.selected].entry == MESSAGE
+}
+
+fn edit_message(mut v: StatusView) {
+  v.selected = 0
+  select_row(mut v, 0)
+  v.editing = true
+}
+
+// Commits with the message, or through `$EDITOR` when there is none.
+fn commit(v: StatusView): Action {
+  let text = v.msg.text.trim()
+  return if text.len == 0 { Action.Run(["commit"]) } else { Action.Commit(["commit", "--message", text]) }
+}
+
+fn message_key(mut v: StatusView, k: KeyEvent) {
+  match k.key {
+    Key.Esc => v.editing = false
+    Key.Char('c') if k.ctrl => v.editing = false
+    Key.Enter => insert(mut v.msg, "\n")
+    Key.Tab => insert(mut v.msg, "  ")
+    Key.Backspace => backspace(mut v.msg)
+    Key.Delete => delete_forward(mut v.msg)
+    Key.Left => left(mut v.msg)
+    Key.Right => right(mut v.msg)
+    Key.Up => up(mut v.msg)
+    Key.Down => down(mut v.msg)
+    Key.Home => home(mut v.msg)
+    Key.End => end(mut v.msg)
+    Key.Char('a') if k.ctrl => home(mut v.msg)
+    Key.Char('e') if k.ctrl => end(mut v.msg)
+    Key.Char(c) if !k.ctrl && !k.alt => insert(mut v.msg, term.char_str(c))
+    _ => return
+  }
+  save_message(mut v)
+}
+
+fn paste_message(mut v: StatusView, text: String) {
+  // Tabs as spaces, so that the cursor's column is the drawn one.
+  insert(mut v.msg, text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    "))
+  save_message(mut v)
 }
 
 // Loads the status again, as after a change.
@@ -152,7 +248,7 @@ fn status_load(mut v: StatusView) {
 
 fn build_rows(mut v: StatusView) {
   let old = v.selected
-  var rows: Vec[Row] = []
+  var rows = [Row { heading: "Message", staged: false, entry: MESSAGE }]
   var unstaged: Vec[Row] = []
   var staged: Vec[Row] = []
   for i of 0..v.status.entries.len {
@@ -165,13 +261,13 @@ fn build_rows(mut v: StatusView) {
     }
   }
   if unstaged.len > 0 {
-    rows.push(Row { heading: "Unstaged (" + unstaged.len.str() + ")", staged: false, entry: -1 })
+    rows.push(Row { heading: "Unstaged (" + unstaged.len.str() + ")", staged: false, entry: HEADING })
     for r of unstaged {
       rows.push(r)
     }
   }
   if staged.len > 0 {
-    rows.push(Row { heading: "Staged (" + staged.len.str() + ")", staged: true, entry: -1 })
+    rows.push(Row { heading: "Staged (" + staged.len.str() + ")", staged: true, entry: HEADING })
     for r of staged {
       rows.push(r)
     }
@@ -199,19 +295,32 @@ fn select_row(mut v: StatusView, by: i64) {
   }
   var i = clamp(v.selected + by, 0, v.rows.len - 1)
   let step = if by < 0 { -1 } else { 1 }
-  while i >= 0 && i < v.rows.len && v.rows[i].entry < 0 {
+  while i >= 0 && i < v.rows.len && v.rows[i].entry == HEADING {
     i += step
   }
   if i < 0 || i >= v.rows.len {
     // Past a heading at an end: go the other way.
     i = clamp(v.selected, 0, v.rows.len - 1)
-    while i < v.rows.len && v.rows[i].entry < 0 {
+    while i < v.rows.len && v.rows[i].entry == HEADING {
       i += 1
     }
   }
   let changed = i != v.selected || !v.has_file
   v.selected = i
   let r = v.rows[i]
+  if r.entry == MESSAGE {
+    match v.diff_job {
+      Option.Some(j) => j.cancel()
+      Option.None => {}
+    }
+    v.diff_job = Option.None
+    v.has_file = false
+    v.lines = []
+    v.in_diff = false
+    v.keep_path = ""
+    return
+  }
+  v.editing = false
   v.keep_path = v.status.entries[r.entry].path
   v.keep_staged = r.staged
   if changed || by == 0 {
@@ -288,8 +397,13 @@ fn toggle_hunk(mut v: StatusView) {
 }
 
 fn status_key(mut v: StatusView, k: KeyEvent, page: i64): Action {
+  if v.editing {
+    message_key(mut v, k)
+    return Action.Nothing
+  }
   match k.key {
-    Key.Char('c') => return Action.Run(["commit"])
+    Key.Char('c') => return commit(v)
+    Key.Char('m') => edit_message(mut v)
     Key.Char('C') if v.op != git.Operation.Nothing => return Action.Run(git.continue_args(v.op))
     Key.Char('A') if v.op != git.Operation.Nothing => {
       return Action.Ask(Ask.Run("Abort the " + v.op.operation_name(), git.abort_args(v.op)))
@@ -309,6 +423,7 @@ fn list_key(mut v: StatusView, k: KeyEvent): Action {
     Key.Char('q') | Key.Char('h') | Key.Esc | Key.Left => return Action.Close
     Key.Char('j') | Key.Down => select_row(mut v, 1)
     Key.Char('k') | Key.Up => select_row(mut v, -1)
+    Key.Char(' ') | Key.Enter | Key.Tab | Key.Char('l') | Key.Right if on_message(v) => v.editing = true
     Key.Char(' ') | Key.Enter => toggle_file(mut v)
     Key.Char('a') => act(mut v, git.stage_all(v.repo))
     Key.Char('u') => act(mut v, git.unstage_all(v.repo))
@@ -358,9 +473,11 @@ fn status_mouse(mut v: StatusView, kind: MouseKind, x: i64, y: i64, list_w: i64,
       }
     }
     MouseKind.Press(0) => {
-      if x < list_w && y >= 1 && y - 1 < v.rows.len && v.rows[y - 1].entry >= 0 {
+      if x < list_w && y >= 1 && y - 1 < v.rows.len && v.rows[y - 1].entry != HEADING {
         v.in_diff = false
         select_row(mut v, y - 1 - v.selected)
+      } else if x > list_w && on_message(v) {
+        v.editing = true
       }
     }
     _ => {}
@@ -402,8 +519,8 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
   for y of 1..h - 1 {
     b.put(lw, y, lw + 1, "│", fg(DIM))
   }
-  if v.rows.len == 0 && v.job == Option.None {
-    b.put(2, 2, lw, "Nothing to commit", fg(DIM))
+  if v.rows.len <= 1 && v.job == Option.None {
+    b.put(2, 3, lw, "Nothing to commit", fg(DIM))
   }
   for row of 0..body_h {
     if row >= v.rows.len {
@@ -412,7 +529,9 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
     draw_status_row(mut b, v, row, lw)
   }
 
-  if v.has_file {
+  if on_message(v) {
+    draw_message(mut b, v, lw + 2, body_h)
+  } else if v.has_file {
     if v.file.binary {
       b.put(lw + 2, 1, w, "Binary file", fg(DIM))
     }
@@ -440,24 +559,33 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
   b.fill(0, h - 1, w, 1, bar)
   if v.message.len > 0 {
     b.put(1, h - 1, w, v.message, with_bg(fg(ERROR), BAR))
+  } else if v.editing {
+    b.put(1, h - 1, w, "esc done · enter new line", with_bg(fg(DIM), BAR))
+  } else if on_message(v) {
+    b.put(1, h - 1, w, "enter write · c commit · esc back", with_bg(fg(DIM), BAR))
   } else if v.in_diff {
     b.put(1, h - 1, w, "space stage/unstage hunk · j/k hunk · tab files · c commit", with_bg(fg(DIM), BAR))
   } else {
-    b.put(1, h - 1, w, "space stage/unstage · a stage all · u unstage all · tab hunks · c commit · esc back", with_bg(fg(DIM), BAR))
+    b.put(1, h - 1, w, "space stage/unstage · a stage all · u unstage all · tab hunks · m message · c commit · esc back", with_bg(fg(DIM), BAR))
   }
 }
 
 fn draw_status_row(mut b: term.Buffer, v: StatusView, row: i64, lw: i64) {
   let y = row + 1
   let r = v.rows[row]
-  if r.entry < 0 {
+  if r.entry == HEADING {
     b.put(1, y, lw, r.heading, with_bold(fg(DIM)))
     return
   }
   var base = fg(TEXT)
   if row == v.selected {
-    base = with_bg(base, if v.in_diff { BAR } else { SELECTED })
+    base = with_bg(base, if v.in_diff || v.editing { BAR } else { SELECTED })
     b.fill(0, y, lw, 1, base)
+  }
+  if r.entry == MESSAGE {
+    let x = b.put(1, y, lw, r.heading, with_bold(base))
+    b.put(x + 2, y, lw - 1, subject(v.msg.text), with_fg(base, DIM))
+    return
   }
   let e = v.status.entries[r.entry]
   let letter = if e.kind == git.EntryKind.Untracked { '?' } else if r.staged { e.staged } else { e.unstaged }
@@ -477,4 +605,41 @@ fn letter_colour(c: u8): Color {
     'M' => TAG
     _ => REMOTE
   }
+}
+
+// The message being written, with the cursor when it is being edited.
+fn draw_message(mut b: term.Buffer, v: StatusView, x0: i64, body_h: i64) {
+  let w = b.width
+  if v.msg.text.len == 0 && !v.editing {
+    b.put(x0, 1, w, "enter to write a message, or c to commit with $EDITOR", fg(DIM))
+    return
+  }
+  let lines = v.msg.text.split("\n")
+  let at = cursor(v.msg)
+  // Keep the cursor's line in view.
+  let top = if at.line >= body_h { at.line - body_h + 1 } else { 0 }
+  for row of 0..body_h {
+    let i = top + row
+    if i >= lines.len {
+      break
+    }
+    // The subject, then the body after a blank line.
+    let style = if i == 0 { with_bold(fg(TEXT)) } else { fg(TEXT) }
+    b.put(x0, row + 1, w, lines[i], style)
+  }
+  if v.editing {
+    let x = x0 + at.col
+    if x < w {
+      let y = at.line - top + 1
+      let under = b.cell(x, y)
+      let ch = if under.ch == 0 { " " } else { term.char_str(under.ch) }
+      b.put(x, y, x + 1, ch, with_reverse(fg(TEXT)))
+    }
+  }
+}
+
+// The first line of a message.
+fn subject(text: String): String {
+  let lines = text.trim().split("\n")
+  return if lines.len > 0 { lines[0] } else { "" }
 }

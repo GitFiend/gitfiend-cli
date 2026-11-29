@@ -37,6 +37,9 @@ enum Action {
   // Run git with these arguments on the terminal, then load everything
   // again. For commands that may ask for a password or open `$EDITOR`.
   Run(Vec[String])
+  // Run a `git commit` as `Run` does, and forget the message written for
+  // it if it works.
+  Commit(Vec[String])
   Ask(Ask)
   // Check out a branch, given every branch.
   Checkout(git.Branch, Vec[git.Branch])
@@ -65,9 +68,10 @@ struct App {
   rows: Map[String, i64]
   job: Option[git.LogJob]
   // The working tree's changes, shown as a row above the commits when there
-  // are any, and what a stopped command left the repository in the middle
-  // of.
+  // are any, with the subject of the message being written for them, and
+  // what a stopped command left the repository in the middle of.
   changes: git.Status
+  draft: String
   changes_job: Option[git.Job]
   op: git.Operation
   view: CommitView
@@ -76,8 +80,10 @@ struct App {
   // The question being asked, and the text typed in answer.
   ask: Option[Ask]
   answer: String
-  // Git arguments to run on the terminal, which `handle` cannot reach.
+  // Git arguments to run on the terminal, which `handle` cannot reach, and
+  // whether they commit the message written in the status view.
   run_next: Vec[String]
+  committing: bool
   // A message for the bottom line, until the next key.
   notice: String
   notice_error: bool
@@ -108,6 +114,7 @@ pub fn run(repo: String): i32 {
     rows: [],
     job: Option.None,
     changes: no_changes(),
+    draft: "",
     changes_job: Option.None,
     op: git.Operation.Nothing,
     view: closed_view(),
@@ -116,6 +123,7 @@ pub fn run(repo: String): i32 {
     ask: Option.None,
     answer: "",
     run_next: [],
+    committing: false,
     notice: "",
     notice_error: false,
     error: "",
@@ -155,8 +163,14 @@ pub fn run(repo: String): i32 {
     handle(mut app, e, t.frame.height - 2)
     if app.run_next.len > 0 {
       let args = app.run_next
+      let committing = app.committing
       app.run_next = []
-      run_git(mut t, mut app, args)
+      app.committing = false
+      if run_git(mut t, mut app, args) && committing {
+        clear_message(app.git_dir)
+        app.status.msg = editor("")
+        app.draft = ""
+      }
     }
   }
   t.close()
@@ -216,6 +230,8 @@ fn handle(mut app: App, e: Event, page: i64) {
     Event.Paste(text) => {
       if app.ask != Option.None {
         app.answer += text.replace("\n", " ").trim()
+      } else if app.status.open && app.status.editing {
+        paste_message(mut app.status, text)
       }
       return
     }
@@ -272,6 +288,7 @@ fn act(mut app: App, a: Action) {
     Action.Nothing => {}
     Action.Close => {
       if app.status.open {
+        save_message(mut app.status)
         app.status = closed_status()
         restart_changes(mut app)
       } else if app.view.open {
@@ -281,6 +298,10 @@ fn act(mut app: App, a: Action) {
       }
     }
     Action.Run(args) => app.run_next = args
+    Action.Commit(args) => {
+      app.run_next = args
+      app.committing = true
+    }
     Action.Ask(q) => {
       app.ask = Option.Some(q)
       app.answer = ""
@@ -462,19 +483,26 @@ fn load_more(mut app: App) {
 
 // Runs git on the terminal, where it can ask for a password, open
 // `$EDITOR` and run hooks, then loads everything again. If git fails, what
-// it wrote stays on the screen until Enter is pressed.
-fn run_git(mut t: term.Term, mut app: App, args: Vec[String]) {
+// it wrote stays on the screen until Enter is pressed. Returns whether it
+// worked.
+fn run_git(mut t: term.Term, mut app: App, args: Vec[String]): bool {
   var all = ["git"]
+  // A commit message is shown by its first line.
+  var short = ["git"]
   for a of args {
     all.push(a)
+    let lines = a.split("\n")
+    short.push(if lines.len > 1 { lines[0] + "…" } else { a })
   }
-  let shown = all.join(" ")
+  let shown = short.join(" ")
   t.suspend()
   os.write_stdout("$ " + shown + "\n")
+  var ok = false
   match os.run_attached(all, app.repo) {
     Result.Ok(0) => {
       app.notice = shown + ": done"
       app.notice_error = false
+      ok = true
     }
     Result.Ok(status) => {
       pause()
@@ -487,6 +515,7 @@ fn run_git(mut t: term.Term, mut app: App, args: Vec[String]) {
   }
   t.resume()
   refresh(mut app)
+  return ok
 }
 
 // Leaves what a command wrote on the screen until Enter is pressed.
@@ -643,6 +672,7 @@ fn load_changes(mut app: App) {
     }
   }
   app.op = git.operation(app.git_dir)
+  app.draft = subject(read_message(app.git_dir))
   let have = has_changes(app)
   if have && !had {
     // Show the row if the log is at its top.
@@ -898,6 +928,9 @@ fn draw_changes(mut b: term.Buffer, app: App, y: i64, graph_w: i64) {
   }
   let w = b.width
   var x = b.put(2 + graph_w, y, w, "Changes", with_bold(base))
+  if app.draft.len > 0 {
+    x = b.put(x + 1, y, w, app.draft, base)
+  }
   if app.op != git.Operation.Nothing {
     x = b.put(x + 1, y, w, "(" + app.op.operation_name() + " stopped)", with_bold(with_fg(base, TAG)))
   }
