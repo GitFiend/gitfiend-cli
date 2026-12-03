@@ -1,10 +1,9 @@
 // The status, and staging and unstaging, in a repository made for each test.
 
 import "os"
-import "string"
 
 fn records(parts: Vec[String]): Vec[u8] {
-  return (parts.join("\x00") + "\x00") as Vec[u8]
+  return (parts.join("\x00") + "\x00").bytes()
 }
 
 @test fn parses_status() {
@@ -48,7 +47,7 @@ fn repo(): String {
   let Result.Ok(made) = os.run(["mktemp", "-d"], "") else {
     assert(false)
   }
-  let dir = string.from_utf8_lossy(made.stdout).trim()
+  let dir = made.stdout.utf8_lossy().trim()
   git(dir, ["init", "-q", "-b", "main"])
   git(dir, ["config", "user.name", "Test"])
   git(dir, ["config", "user.email", "test@example.com"])
@@ -98,7 +97,7 @@ fn diff(dir: String, staged: bool): FileDiff {
   let Result.Ok(out) = run(dir, args) else {
     assert(false)
   }
-  return parse_diff(string.from_utf8_lossy(out))[0]
+  return parse_diff(out.utf8_lossy())[0]
 }
 
 fn cleanup(dir: String) {
@@ -145,7 +144,7 @@ fn cleanup(dir: String) {
 
 @test fn unstages_in_a_repository_with_no_commits() {
   let Result.Ok(made) = os.run(["mktemp", "-d"], "") else { return }
-  let dir = string.from_utf8_lossy(made.stdout).trim()
+  let dir = made.stdout.utf8_lossy().trim()
   git(dir, ["init", "-q"])
   write(dir, "x.txt", "x\n")
   assert(stage_all(dir) == Result.Ok(()))

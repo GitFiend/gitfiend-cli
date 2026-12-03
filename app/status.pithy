@@ -6,7 +6,6 @@
 // continues it and `A` aborts it.
 
 import "os"
-import "string"
 import "gitfiend/git"
 import "gitfiend/term" { Color, Key, KeyEvent, MouseKind, Style, fg, with_bg, with_bold, with_reverse }
 
@@ -232,7 +231,7 @@ fn status_load(mut v: StatusView) {
     v.diff_job = Option.None
     match j.finish_diff() {
       Result.Ok(out) => {
-        let files = git.parse_diff(string.from_utf8_lossy(out))
+        let files = git.parse_diff(out.utf8_lossy())
         v.has_file = files.len > 0
         if v.has_file {
           v.file = files[0]

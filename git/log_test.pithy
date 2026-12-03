@@ -54,7 +54,7 @@ fn record(fields: Vec[String]): String {
   let one = record(["a", "b", "A", "a@b", "1", "", "first"])
   let two = record(["b", "", "A", "a@b", "2", "", "second"])
   var commits: Vec[Commit] = []
-  let all = (one + "\x00\n" + two + "\x00") as Vec[u8]
+  let all = (one + "\x00\n" + two + "\x00").bytes()
   var rest = parse_records(all.slice(0, 10), mut commits)
   assert_eq(commits.len, 0)
   for b of all.slice(10, all.len) {
@@ -67,7 +67,7 @@ fn record(fields: Vec[String]): String {
 }
 
 @test fn bytes_that_are_not_utf8_are_replaced() {
-  var b = record(["a", "", "A", "a@b", "1", "", "caf"]) as Vec[u8]
+  var b = record(["a", "", "A", "a@b", "1", "", "caf"]).bytes()
   b.push(0xE9)
   b.push(0)
   var commits: Vec[Commit] = []

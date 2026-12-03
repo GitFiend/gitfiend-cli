@@ -2,7 +2,6 @@
 // comes, so that the first screen shows before the log is finished.
 
 import "os"
-import "string"
 
 pub struct Commit {
   pub id: String
@@ -96,7 +95,7 @@ pub fn parse_records(b: Vec[u8], mut commits: Vec[Commit]): Vec[u8] {
   var i: i64 = 0
   while i < b.len {
     if b[i] == 0 {
-      match parse_commit(string.from_utf8_lossy(b.slice(start, i))) {
+      match parse_commit(b.slice(start, i).utf8_lossy()) {
         Option.Some(c) => commits.push(c)
         Option.None => {}
       }

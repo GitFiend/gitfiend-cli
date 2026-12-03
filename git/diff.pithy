@@ -2,7 +2,6 @@
 // unified diff it writes.
 
 import "os"
-import "string"
 
 pub enum LineKind {
   // A hunk's `@@ -1,4 +1,5 @@` line, with the old and new start lines.
@@ -71,9 +70,9 @@ pub fn parse_show(out: Vec[u8]): CommitDiff {
       break
     }
   }
-  let message = string.from_utf8_lossy(out.slice(0, split)).trim()
+  let message = out.slice(0, split).utf8_lossy().trim()
   let rest = if split < out.len { out.slice(split + 1, out.len) } else { [] }
-  return CommitDiff { message: message, files: parse_diff(string.from_utf8_lossy(rest)) }
+  return CommitDiff { message: message, files: parse_diff(rest.utf8_lossy()) }
 }
 
 // The files of a unified diff, as `git diff` and `git show` write it.
@@ -231,7 +230,7 @@ pub fn unquote(s: String): String {
     )
     i += 2
   }
-  return string.from_utf8_lossy(out)
+  return out.utf8_lossy()
 }
 
 // The hunks of a file: the index of each `Hunk` line in `f.lines`.

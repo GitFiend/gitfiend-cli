@@ -2,7 +2,7 @@
 
 fn events(text: String, flush: bool): Vec[Event] {
   var out: Vec[Event] = []
-  parse_all(text as Vec[u8], mut out, flush)
+  parse_all(text.bytes(), mut out, flush)
   return out
 }
 
@@ -65,7 +65,7 @@ fn mods(k: Key, ctrl: bool, alt: bool, shift: bool): Event {
 
 @test fn partial_sequence_waits() {
   var out: Vec[Event] = []
-  let used = parse_all("x\x1b[1;5" as Vec[u8], mut out, false)
+  let used = parse_all("x\x1b[1;5".bytes(), mut out, false)
   assert_eq(out.len, 1)
   assert_eq(used, 1)
 }

@@ -224,8 +224,8 @@ fn lang(s: Spec): Lang {
     line_comments: s.line_comments.words(),
     block_open: if block.len == 2 { block[0] } else { "" },
     block_close: if block.len == 2 { block[1] } else { "" },
-    quotes: s.quotes as Vec[u8],
-    multiline: s.multiline as Vec[u8],
+    quotes: s.quotes.bytes(),
+    multiline: s.multiline.bytes(),
     char_quote: s.char_quote,
     caps_types: s.caps_types,
   }
@@ -234,7 +234,7 @@ fn lang(s: Spec): Lang {
 // The spans of one line, given the state the line before left, which it
 // updates for the line after.
 pub fn line(l: Lang, text: String, mut state: State): Vec[Span] {
-  let b = text as Vec[u8]
+  let b = text.bytes()
   var spans: Vec[Span] = []
   var i: i64 = 0
   let before = state

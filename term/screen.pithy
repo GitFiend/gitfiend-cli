@@ -114,7 +114,7 @@ pub fn put(mut b: Buffer, x: i64, y: i64, end: i64, text: String, style: Style):
     return x
   }
   let stop = min(end, b.width)
-  let bytes = text as Vec[u8]
+  let bytes = text.bytes()
   var col = x
   var i: i64 = 0
   while i < bytes.len && col < stop {

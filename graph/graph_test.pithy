@@ -12,7 +12,7 @@ fn text(g: Graph): Vec[String] {
     while b.len > 0 && b[b.len - 1] == ' ' {
       b.pop()
     }
-    out.push(b as String)
+    out.push(b.utf8())
   }
   return out
 }

@@ -85,7 +85,7 @@ pub fn encode(mut out: Vec[u8], cp: u32) {
 pub fn char_str(cp: u32): String {
   var b: Vec[u8] = []
   encode(mut b, cp)
-  return b as String
+  return b.utf8()
 }
 
 // Bytes as text, with each run that is not UTF-8 replaced.
@@ -101,7 +101,7 @@ pub fn lossy(b: Vec[u8]): String {
     encode(mut out, d.cp)
     i += d.len
   }
-  return out as String
+  return out.utf8()
 }
 
 // How many columns a code point takes: 0 for marks that combine with the
@@ -123,7 +123,7 @@ pub fn width(cp: u32): i64 {
 
 // The columns a `String` takes.
 pub fn text_width(s: String): i64 {
-  let b = s as Vec[u8]
+  let b = s.bytes()
   var w: i64 = 0
   var i: i64 = 0
   while i < b.len {

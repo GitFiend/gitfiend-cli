@@ -2,7 +2,6 @@
 // change them; and what the repository is in the middle of.
 
 import "os"
-import "string"
 
 pub struct Branch {
   // Without `refs/heads/` or `refs/remotes/`: `main`, `origin/main`.
@@ -35,7 +34,7 @@ pub fn start_branches(repo: String): Result[Job, os.Error] {
 // the branch a clone checked out, is left out.
 pub fn parse_branches(out: Vec[u8]): Vec[Branch] {
   var bs: Vec[Branch] = []
-  for record of string.from_utf8_lossy(out).split("\x00") {
+  for record of out.utf8_lossy().split("\x00") {
     let r = record.trim()
     if r.len == 0 {
       continue
@@ -145,7 +144,7 @@ pub fn is_ancestor(repo: String, id: String): bool {
 // The remotes the repository has.
 pub fn remotes(repo: String): Vec[String] {
   let Result.Ok(out) = run(repo, ["remote"]) else { return [] }
-  return string.from_utf8_lossy(out).words()
+  return out.utf8_lossy().words()
 }
 
 // The arguments that push the current branch: plainly when it tracks a
@@ -190,7 +189,7 @@ pub enum Operation {
 // The repository's git directory, as an absolute path.
 pub fn git_dir(repo: String): Result[String, String] {
   let out = try run(repo, ["rev-parse", "--absolute-git-dir"])
-  return Result.Ok(string.from_utf8_lossy(out).trim())
+  return Result.Ok(out.utf8_lossy().trim())
 }
 
 pub fn operation(git_dir: String): Operation {

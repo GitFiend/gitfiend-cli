@@ -2,7 +2,6 @@
 // when `term.wait` says its pipes are ready.
 
 import "os"
-import "string"
 
 pub struct Job {
   proc: os.Process
@@ -74,7 +73,7 @@ pub fn finish(j: Job): Result[Vec[u8], String] {
   return match os.wait(j.proc) {
     Result.Ok(0) => Result.Ok(j.out)
     Result.Ok(status) => {
-      let text = string.from_utf8_lossy(j.errors).trim()
+      let text = j.errors.utf8_lossy().trim()
       Result.Err(if text.len > 0 { text } else { "git ended with status " + status.str() })
     }
     Result.Err(e) => Result.Err(e.message)
@@ -87,7 +86,7 @@ pub fn finish_diff(j: Job): Result[Vec[u8], String] {
   return match os.wait(j.proc) {
     Result.Ok(0) | Result.Ok(1) => Result.Ok(j.out)
     Result.Ok(status) => {
-      let text = string.from_utf8_lossy(j.errors).trim()
+      let text = j.errors.utf8_lossy().trim()
       Result.Err(if text.len > 0 { text } else { "git ended with status " + status.str() })
     }
     Result.Err(e) => Result.Err(e.message)

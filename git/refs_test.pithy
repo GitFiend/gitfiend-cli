@@ -2,7 +2,6 @@
 // `repo`, `git`, `write` and `cleanup` are in status_test.pithy.
 
 import "os"
-import "string"
 
 @test fn parses_branches() {
   let bs = parse_branches(
@@ -94,7 +93,7 @@ fn clone(origin: String): String {
   let Result.Ok(made) = os.run(["mktemp", "-d"], "") else {
     assert(false)
   }
-  let dir = string.from_utf8_lossy(made.stdout).trim()
+  let dir = made.stdout.utf8_lossy().trim()
   git(dir, ["clone", "-q", origin, "."])
   git(dir, ["config", "user.name", "Test"])
   git(dir, ["config", "user.email", "test@example.com"])

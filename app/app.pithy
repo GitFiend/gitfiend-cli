@@ -2,7 +2,6 @@
 // loaded as git writes it, and the views opened from it.
 
 import "os"
-import "string"
 import "time"
 import "gitfiend/git"
 import "gitfiend/graph"
@@ -363,7 +362,7 @@ fn ask_key(mut app: App, k: KeyEvent) {
 }
 
 fn drop_last_char(s: String): String {
-  let b = s as Vec[u8]
+  let b = s.bytes()
   var n = b.len
   while n > 0 {
     n -= 1

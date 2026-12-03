@@ -57,7 +57,7 @@ gitfiend-core could be wrapped in a Rust `staticlib` with a flat C API and linke
 
 Roughly in the order the app will hit them. They are fixed in Pithy as they come up, not worked around in the app.
 
-1. **Non-trapping UTF-8 conversion** (done: `string.from_utf8`, `string.from_utf8_lossy`). `as String` and `c.from_cstr` trap on bad bytes, and git output (paths, Latin-1 commit messages, binary-ish diffs) will hit this immediately. Something like `string.from_utf8(bytes): Option[String]` plus a lossy version.
+1. **Non-trapping UTF-8 conversion** (done: `b.try_utf8()`, `b.utf8_lossy()`). `b.utf8()` and `c.from_cstr` trap on bad bytes, and git output (paths, Latin-1 commit messages, binary-ish diffs) will hit this immediately. Something like `string.from_utf8(bytes): Option[String]` plus a lossy version.
 2. **Processes and file descriptors** (done, in `os`: `spawn`, `run`, `wait`, `kill`, `read`, `write`, `close`, `poll`): spawn with pipes (`posix_spawn`), `waitpid`, `poll`, raw descriptor reads and writes.
 3. **`Vec[u8]` helpers:** split on a byte, find a byte, parse integers from bytes. Git parsing stays in bytes until display.
 4. **Code point decoding and display width** in `string`.

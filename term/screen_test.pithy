@@ -9,13 +9,13 @@ fn row(b: Buffer, y: i64): String {
       encode(mut out, ch)
     }
   }
-  return out as String
+  return out.utf8()
 }
 
 fn drawn(prev: Buffer, next: Buffer): String {
   var out: Vec[u8] = []
   render(prev, next, mut out)
-  return out as String
+  return out.utf8()
 }
 
 @test fn put_writes_and_clips() {

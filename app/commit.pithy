@@ -118,7 +118,7 @@ fn expand_tabs(s: String): String {
       }
     }
   }
-  return out as String
+  return out.utf8()
 }
 
 // Highlights a file's lines. The old and new sides are followed apart, so

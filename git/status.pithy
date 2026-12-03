@@ -2,7 +2,6 @@
 // commands that stage and unstage changes.
 
 import "os"
-import "string"
 import "time"
 
 pub enum EntryKind {
@@ -51,7 +50,7 @@ pub fn start_status(repo: String): Result[Job, os.Error] {
 // file's record followed by one more, its old path.
 pub fn parse_status(out: Vec[u8]): Status {
   var s = Status { branch: "", upstream: "", ahead: 0, behind: 0, entries: [] }
-  let fields = string.from_utf8_lossy(out).split("\x00")
+  let fields = out.utf8_lossy().split("\x00")
   var i: i64 = 0
   while i < fields.len {
     let f = fields[i]
