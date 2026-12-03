@@ -168,10 +168,10 @@ fn max(a: i64, b: i64): i64 {
 pub fn render(prev: Buffer, next: Buffer, mut out: Vec[u8]) {
   let full = prev.width != next.width || prev.height != next.height
   // Synchronized output: the terminal shows the frame all at once.
-  out.csi("?2026h")
+  csi(mut out, "?2026h")
   if full {
-    out.csi("0m")
-    out.csi("2J")
+    csi(mut out, "0m")
+    csi(mut out, "2J")
   }
   var style = PLAIN
   var styled = false
@@ -188,7 +188,7 @@ pub fn render(prev: Buffer, next: Buffer, mut out: Vec[u8]) {
         continue
       }
       if cx != x || cy != y {
-        out.csi((y + 1).str() + ";" + (x + 1).str() + "H")
+        csi(mut out, (y + 1).str() + ";" + (x + 1).str() + "H")
         cx = x
         cy = y
       }
@@ -204,27 +204,27 @@ pub fn render(prev: Buffer, next: Buffer, mut out: Vec[u8]) {
     }
     y += 1
   }
-  out.csi("0m")
-  out.csi("?2026l")
+  csi(mut out, "0m")
+  csi(mut out, "?2026l")
 }
 
 // Appends the escape sequence that sets a style from scratch.
 fn sgr(mut out: Vec[u8], s: Style) {
-  out.csi("0")
+  csi(mut out, "0")
   if s.bold {
-    out.add(";1")
+    add(mut out, ";1")
   }
   if s.dim {
-    out.add(";2")
+    add(mut out, ";2")
   }
   if s.italic {
-    out.add(";3")
+    add(mut out, ";3")
   }
   if s.underline {
-    out.add(";4")
+    add(mut out, ";4")
   }
   if s.reverse {
-    out.add(";7")
+    add(mut out, ";7")
   }
   colour(mut out, s.fg, 30)
   colour(mut out, s.bg, 40)
@@ -236,12 +236,12 @@ fn colour(mut out: Vec[u8], c: Color, base: i64) {
     Color.Default => {}
     Color.Index(n) => {
       if n < 8 {
-        out.add(";" + (base + n as i64).str())
+        add(mut out, ";" + (base + n as i64).str())
       } else {
-        out.add(";" + (base + 8).str() + ";5;" + n.str())
+        add(mut out, ";" + (base + 8).str() + ";5;" + n.str())
       }
     }
-    Color.Rgb(r, g, b) => out.add(";" + (base + 8).str() + ";2;" + r.str() + ";" + g.str() + ";" + b.str())
+    Color.Rgb(r, g, b) => add(mut out, ";" + (base + 8).str() + ";2;" + r.str() + ";" + g.str() + ";" + b.str())
   }
 }
 
@@ -256,7 +256,7 @@ pub fn add(mut out: Vec[u8], s: String) {
 pub fn csi(mut out: Vec[u8], s: String) {
   out.push(ESC)
   out.push('[')
-  out.add(s)
+  add(mut out, s)
 }
 
 pub const ESC: u8 = 27

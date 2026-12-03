@@ -112,10 +112,10 @@ pub fn width(cp: u32): i64 {
   if cp < 0x300 {
     return 1
   }
-  if in_ranges(cp, zero_width) {
+  if in_ranges(cp, ZERO_WIDTH) {
     return 0
   }
-  if cp >= 0x1100 && in_ranges(cp, wide) {
+  if cp >= 0x1100 && in_ranges(cp, WIDE) {
     return 2
   }
   return 1
