@@ -94,7 +94,7 @@ fn branches_load(mut v: BranchesView): String {
 fn branch_rows(mut v: BranchesView) {
   var local: Vec[BranchRow] = []
   var remote: Vec[BranchRow] = []
-  for i of 0..v.branches.len {
+  for i in 0..v.branches.len {
     let b = v.branches[i]
     let r = BranchRow { heading: "", branch: i }
     if b.remote {
@@ -108,19 +108,19 @@ fn branch_rows(mut v: BranchesView) {
   var rows: Vec[BranchRow] = []
   if local.len > 0 {
     rows.push(BranchRow { heading: "Local (" + local.len.str() + ")", branch: -1 })
-    for r of local {
+    for r in local {
       rows.push(r)
     }
   }
   if remote.len > 0 {
     rows.push(BranchRow { heading: "Remote (" + remote.len.str() + ")", branch: -1 })
-    for r of remote {
+    for r in remote {
       rows.push(r)
     }
   }
   v.rows = rows
   v.selected = 0
-  for i of 0..rows.len {
+  for i in 0..rows.len {
     let at = rows[i].branch
     if at >= 0 && (v.branches[at].name == v.keep || (v.keep.len == 0 && v.branches[at].head)) {
       v.selected = i
@@ -159,7 +159,7 @@ fn selected_branch(v: BranchesView): Option[git.Branch] {
 }
 
 fn current_branch(v: BranchesView): String {
-  for b of v.branches {
+  for b in v.branches {
     if b.head {
       return b.name
     }
@@ -256,7 +256,7 @@ fn draw_branches(mut b: term.Buffer, mut v: BranchesView) {
   if v.job != Option.None && v.rows.len == 0 {
     b.put(2, 2, w, "Loading…", fg(DIM))
   }
-  for row of 0..list_h {
+  for row in 0..list_h {
     let i = v.top + row
     if i >= v.rows.len {
       break

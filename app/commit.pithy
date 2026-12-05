@@ -99,7 +99,7 @@ fn expand_tabs(s: String): String {
   }
   var out: Vec[u8] = []
   var col: i64 = 0
-  for b of s {
+  for b in s {
     if b == '\t' {
       out.push(' ')
       col += 1
@@ -126,7 +126,7 @@ fn view_lines(f: git.FileDiff): Vec[ViewLine] {
   let lang = hl.for_path(f.path())
   var old_state = hl.State.Normal
   var new_state = hl.State.Normal
-  for d of f.lines {
+  for d in f.lines {
     let text = expand_tabs(d.text)
     var spans: Vec[hl.Span] = []
     match lang {
@@ -207,7 +207,7 @@ fn message_lines(v: CommitView): Vec[String] {
     "Date:   " + date(c.time) + " (" + ago(c.time) + " ago)",
     "",
   ]
-  for line of v.diff.message.split("\n") {
+  for line in v.diff.message.split("\n") {
     out.push(expand_tabs(line))
   }
   return out
@@ -241,12 +241,12 @@ fn draw_view(mut b: term.Buffer, v: CommitView) {
   let lw = list_width(w)
   let body_h = h - 2
   draw_files(mut b, v, lw, body_h)
-  for y of 1..h - 1 {
+  for y in 1..h - 1 {
     b.put(lw, y, lw + 1, "│", fg(DIM))
   }
   if v.selected == 0 {
     let lines = message_lines(v)
-    for row of 0..body_h {
+    for row in 0..body_h {
       let i = v.scroll + row
       if i >= lines.len {
         break
@@ -261,7 +261,7 @@ fn draw_view(mut b: term.Buffer, v: CommitView) {
     } else if v.lines.len == 0 {
       b.put(lw + 2, 1, w, "No changes to the contents", fg(DIM))
     }
-    for row of 0..body_h {
+    for row in 0..body_h {
       let i = v.scroll + row
       if i >= v.lines.len {
         break
@@ -281,7 +281,7 @@ fn draw_view(mut b: term.Buffer, v: CommitView) {
 }
 
 fn draw_files(mut b: term.Buffer, v: CommitView, lw: i64, body_h: i64) {
-  for row of 0..body_h {
+  for row in 0..body_h {
     if row > v.diff.files.len {
       break
     }
@@ -364,7 +364,7 @@ fn draw_line(mut b: term.Buffer, l: ViewLine, x0: i64, y: i64) {
   // The text, in runs: plain between the highlighted spans.
   var x = x0 + 13
   var at: i64 = 0
-  for s of l.spans {
+  for s in l.spans {
     if s.start > at {
       x = b.put(x, y, w, l.text.slice(at, s.start), base)
     }

@@ -32,7 +32,7 @@ fn bytes(list: Vec[u8]): Vec[u8] {
 }
 
 @test fn encodes_what_it_decodes() {
-  for cp of [0x41 as u32, 0xE9, 0x65E5, 0x1F600] {
+  for cp in [0x41 as u32, 0xE9, 0x65E5, 0x1F600] {
     var b: Vec[u8] = []
     encode(mut b, cp)
     assert_eq(decode(b, 0).cp, cp)

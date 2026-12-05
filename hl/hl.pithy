@@ -74,7 +74,7 @@ fn specs(): Vec[Spec] {
     Spec {
       name: "Pithy",
       exts: "pithy",
-      keywords: "fn let var const struct enum trait pub import match if else while for of return break continue true false mut unsafe extern check link escaping try as",
+      keywords: "fn let var const struct enum trait pub import match if else while for in return break continue true false mut unsafe extern check link escaping try as",
       line_comments: "//",
       block: "",
       quotes: "\"",
@@ -204,7 +204,7 @@ pub fn for_path(path: String): Option[Lang] {
     return Option.None
   }
   let ext = parts[parts.len - 1]
-  for s of specs() {
+  for s in specs() {
     if s.exts.words().contains(ext) {
       return Option.Some(lang(s))
     }
@@ -214,7 +214,7 @@ pub fn for_path(path: String): Option[Lang] {
 
 fn lang(s: Spec): Lang {
   var keywords: Map[String, bool] = []
-  for k of s.keywords.words() {
+  for k in s.keywords.words() {
     keywords[k] = true
   }
   let block = s.block.words()
@@ -264,7 +264,7 @@ pub fn line(l: Lang, text: String, mut state: State): Vec[Span] {
     let c = b[i]
     // Comments.
     var comment = false
-    for p of l.line_comments {
+    for p in l.line_comments {
       if at(b, i, p) {
         comment = true
       }
@@ -353,7 +353,7 @@ fn at(b: Vec[u8], i: i64, s: String): bool {
   if s.len == 0 || i + s.len > b.len {
     return false
   }
-  for k of 0..s.len {
+  for k in 0..s.len {
     if b[i + k] != s[k] {
       return false
     }

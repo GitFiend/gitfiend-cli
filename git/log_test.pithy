@@ -57,7 +57,7 @@ fn record(fields: Vec[String]): String {
   let all = (one + "\x00\n" + two + "\x00").bytes()
   var rest = parse_records(all.slice(0, 10), mut commits)
   assert_eq(commits.len, 0)
-  for b of all.slice(10, all.len) {
+  for b in all.slice(10, all.len) {
     rest.push(b)
   }
   rest = parse_records(rest, mut commits)

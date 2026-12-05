@@ -48,7 +48,7 @@ struct Layout {
 pub fn layout(parents: Vec[Vec[i64]], colours: Vec[i64]): Graph {
   let n = parents.len
   var l = Layout { filled: [0; n], col: [-1; n], lines: [] }
-  for i of 0..n {
+  for i in 0..n {
     if l.col[i] < 0 {
       visit(mut l, parents, colours, i)
     }
@@ -91,7 +91,7 @@ fn visit(mut l: Layout, parents: Vec[Vec[i64]], colours: Vec[i64], start: i64) {
 
 fn line(mut l: Layout, child: i64, parent: i64, colour: i64) {
   var cols = [l.col[child]]
-  for y of child + 1..parent {
+  for y in child + 1..parent {
     cols.push(take(mut l.filled, y))
   }
   cols.push(l.col[parent])
@@ -155,24 +155,24 @@ fn horizontal(mut rows: Vec[Vec[Cell]], y: i64, from: i64, to: i64, colour: i64)
 // its parent sideways.
 fn draw(l: Layout, parents: Vec[Vec[i64]], colours: Vec[i64]): Graph {
   var lanes: i64 = 0
-  for f of l.filled {
+  for f in l.filled {
     if f > lanes {
       lanes = f
     }
   }
   let width = lanes * 2
   var rows: Vec[Vec[Cell]] = []
-  for _ of 0..l.filled.len {
+  for _ in 0..l.filled.len {
     rows.push([Cell { ch: 0, colour: 0 }; width])
   }
-  for i of 0..l.col.len {
+  for i in 0..l.col.len {
     let ch = if parents[i].len > 1 { MERGE } else { DOT }
     put(mut rows, i, l.col[i] * 2, ch, colours[i])
   }
-  for ln of l.lines {
+  for ln in l.lines {
     let c = ln.colour
     let last = ln.cols.len - 1
-    for k of 0..last {
+    for k in 0..last {
       let y = ln.top + k
       let a = ln.cols[k]
       let b = ln.cols[k + 1]
@@ -185,7 +185,7 @@ fn draw(l: Layout, parents: Vec[Vec[i64]], colours: Vec[i64]): Graph {
       }
     }
     // The rows in between, where the line passes through.
-    for k of 1..last {
+    for k in 1..last {
       let y = ln.top + k
       let here = ln.cols[k]
       let from_right = ln.cols[k - 1] > here

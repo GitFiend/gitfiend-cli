@@ -59,7 +59,7 @@ fn repo(): String {
 
 fn numbered(change: String): String {
   var out = ""
-  for i of 1..11 {
+  for i in 1..11 {
     out += if i == 1 && change.len > 0 { change } else if i == 10 && change.len > 0 { change } else { i.str() }
     out += "\n"
   }

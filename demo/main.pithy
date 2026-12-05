@@ -51,7 +51,7 @@ fn main(): i32 {
 fn items(): Vec[String] {
   let samples = ["Fix the parser", "Add 日本語 support", "Refactor ✨ things", "Merge branch 'main'", "Bump version"]
   var out: Vec[String] = []
-  for i of 0..1000 {
+  for i in 0..1000 {
     out.push((i + 1).str() + "  " + samples[i % samples.len])
   }
   return out
@@ -121,7 +121,7 @@ fn draw(mut b: term.Buffer, mut s: State) {
   b.put(1, 0, w, "gitfiend term demo", head)
   let size = w.str() + "×" + h.str()
   b.put(w - term.text_width(size) - 1, 0, w, size, head)
-  for row of 0..list_h {
+  for row in 0..list_h {
     let i = s.top + row
     if i >= s.items.len {
       break

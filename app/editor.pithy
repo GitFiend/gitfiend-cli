@@ -90,7 +90,7 @@ fn goal(e: Editor): i64 {
 
 fn cursor(e: Editor): Pos {
   var line: i64 = 0
-  for i of 0..e.at {
+  for i in 0..e.at {
     if e.text[i] == '\n' {
       line += 1
     }

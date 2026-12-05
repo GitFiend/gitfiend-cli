@@ -34,7 +34,7 @@ pub fn start_branches(repo: String): Result[Job, os.Error] {
 // the branch a clone checked out, is left out.
 pub fn parse_branches(out: Vec[u8]): Vec[Branch] {
   var bs: Vec[Branch] = []
-  for record of out.utf8_lossy().split("\x00") {
+  for record in out.utf8_lossy().split("\x00") {
     let r = record.trim()
     if r.len == 0 {
       continue
@@ -75,7 +75,7 @@ pub fn parse_branches(out: Vec[u8]): Vec[Branch] {
 
 // `ahead 2, behind 1`, `gone`, or nothing.
 fn track(mut b: Branch, text: String) {
-  for part of text.split(", ") {
+  for part in text.split(", ") {
     if part == "gone" {
       b.gone = true
     } else if part.starts_with("ahead ") {
@@ -104,7 +104,7 @@ pub fn checkout_args(b: Branch, branches: Vec[Branch]): Vec[String] {
     return ["switch", b.name]
   }
   let name = b.local_name()
-  for other of branches {
+  for other in branches {
     if !other.remote && other.name == name {
       return ["switch", name]
     }

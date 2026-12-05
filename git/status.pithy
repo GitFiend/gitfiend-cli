@@ -61,7 +61,7 @@ pub fn parse_status(out: Vec[u8]): Status {
     } else if f.starts_with("# branch.upstream ") {
       s.upstream = f.slice(18, f.len)
     } else if f.starts_with("# branch.ab ") {
-      for w of f.slice(12, f.len).words() {
+      for w in f.slice(12, f.len).words() {
         let Option.Some(n) = w.slice(1, w.len).parse_int() else { continue }
         if w.starts_with("+") {
           s.ahead = n
@@ -94,7 +94,7 @@ fn entry(kind: EntryKind, record: String, path: String, orig: String): Entry {
 // What follows the `n`th space: a path, which may hold spaces of its own.
 fn after_spaces(s: String, n: i64): String {
   var seen: i64 = 0
-  for i of 0..s.len {
+  for i in 0..s.len {
     if s[i] == ' ' {
       seen += 1
       if seen == n {
@@ -141,7 +141,7 @@ pub fn unstage_file(repo: String, e: Entry): Result[(), String] {
   if !has_head(repo) {
     args = ["rm", "--cached", "-q", "-r", "--"]
   }
-  for p of paths {
+  for p in paths {
     args.push(p)
   }
   return done_ok(run(repo, args))

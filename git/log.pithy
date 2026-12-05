@@ -137,7 +137,7 @@ pub fn parse_refs(text: String): Vec[Ref] {
   if text.len == 0 {
     return out
   }
-  for part of text.split(", ") {
+  for part in text.split(", ") {
     var name = part
     var head = false
     if name.starts_with("HEAD -> ") {

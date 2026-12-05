@@ -188,7 +188,7 @@ fn status_fds(v: StatusView): Vec[i32] {
   }
   match v.diff_job {
     Option.Some(j) => {
-      for fd of j.fds() {
+      for fd in j.fds() {
         fds.push(fd)
       }
     }
@@ -244,7 +244,7 @@ fn build_rows(mut v: StatusView) {
   var rows = [Row { heading: "Message", staged: false, entry: MESSAGE }]
   var unstaged: Vec[Row] = []
   var staged: Vec[Row] = []
-  for i of 0..v.status.entries.len {
+  for i in 0..v.status.entries.len {
     let e = v.status.entries[i]
     if e.has_unstaged() {
       unstaged.push(Row { heading: "", staged: false, entry: i })
@@ -255,20 +255,20 @@ fn build_rows(mut v: StatusView) {
   }
   if unstaged.len > 0 {
     rows.push(Row { heading: "Unstaged (" + unstaged.len.str() + ")", staged: false, entry: HEADING })
-    for r of unstaged {
+    for r in unstaged {
       rows.push(r)
     }
   }
   if staged.len > 0 {
     rows.push(Row { heading: "Staged (" + staged.len.str() + ")", staged: true, entry: HEADING })
-    for r of staged {
+    for r in staged {
       rows.push(r)
     }
   }
   v.rows = rows
   // The same file in the same section, or else the row at the same place.
   var found = -1
-  for i of 0..rows.len {
+  for i in 0..rows.len {
     let r = rows[i]
     if r.entry >= 0 && r.staged == v.keep_staged && v.status.entries[r.entry].path == v.keep_path {
       found = i
@@ -509,13 +509,13 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
 
   let lw = list_width(w)
   let body_h = h - 2
-  for y of 1..h - 1 {
+  for y in 1..h - 1 {
     b.put(lw, y, lw + 1, "│", fg(DIM))
   }
   if v.rows.len <= 1 && v.job == Option.None {
     b.put(2, 3, lw, "Nothing to commit", fg(DIM))
   }
-  for row of 0..body_h {
+  for row in 0..body_h {
     if row >= v.rows.len {
       break
     }
@@ -530,7 +530,7 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
     }
     let hunk_at = if v.in_diff && hunk_count(v) > 0 { v.file.hunks()[v.hunk] } else { -1 }
     var in_hunk = false
-    for i of 0..v.scroll + body_h {
+    for i in 0..v.scroll + body_h {
       if i >= v.lines.len {
         break
       }
@@ -611,7 +611,7 @@ fn draw_message(mut b: term.Buffer, v: StatusView, x0: i64, body_h: i64) {
   let at = cursor(v.msg)
   // Keep the cursor's line in view.
   let top = if at.line >= body_h { at.line - body_h + 1 } else { 0 }
-  for row of 0..body_h {
+  for row in 0..body_h {
     let i = top + row
     if i >= lines.len {
       break

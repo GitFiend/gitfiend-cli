@@ -79,7 +79,7 @@ fn branches(dir: String): Vec[Branch] {
 }
 
 fn named(bs: Vec[Branch], name: String): Branch {
-  for b of bs {
+  for b in bs {
     if b.name == name {
       return b
     }

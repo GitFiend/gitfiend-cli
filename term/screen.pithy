@@ -77,7 +77,7 @@ pub fn buffer(width: i64, height: i64): Buffer {
 
 // Fills the buffer with blank cells.
 pub fn clear(mut b: Buffer) {
-  for mut c of b.cells {
+  for mut c in b.cells {
     c = BLANK
   }
 }
@@ -247,7 +247,7 @@ fn colour(mut out: Vec[u8], c: Color, base: i64) {
 
 // Appends the bytes of a `String`.
 pub fn add(mut out: Vec[u8], s: String) {
-  for b of s {
+  for b in s {
     out.push(b)
   }
 }

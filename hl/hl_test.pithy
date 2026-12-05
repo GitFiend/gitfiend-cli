@@ -3,9 +3,9 @@
 fn show(l: Lang, lines: Vec[String]): Vec[String] {
   var state = State.Normal
   var out: Vec[String] = []
-  for text of lines {
+  for text in lines {
     var parts: Vec[String] = []
-    for s of line(l, text, mut state) {
+    for s in line(l, text, mut state) {
       parts.push(name(s.kind) + ":" + text.slice(s.start, s.end))
     }
     out.push(parts.join(" "))
@@ -33,7 +33,7 @@ fn lang_of(path: String): Lang {
 
 fn same(got: Vec[String], want: Vec[String]) {
   if got != want {
-    for g of got {
+    for g in got {
       print("|" + g + "|")
     }
   }

@@ -64,7 +64,7 @@ pub fn start_show(repo: String, id: String): Result[Job, os.Error] {
 // What `start_show`'s job wrote: the message, a zero byte, then the diff.
 pub fn parse_show(out: Vec[u8]): CommitDiff {
   var split = out.len
-  for i of 0..out.len {
+  for i in 0..out.len {
     if out[i] == 0 {
       split = i
       break
@@ -81,7 +81,7 @@ pub fn parse_diff(text: String): Vec[FileDiff] {
   var in_hunk = false
   var old_no: i64 = 0
   var new_no: i64 = 0
-  for line of text.split("\n") {
+  for line in text.split("\n") {
     if line.starts_with("diff --git ") {
       let p = diff_git_path(line.slice(11, line.len))
       files.push(
@@ -189,7 +189,7 @@ fn diff_git_path(rest: String): String {
 // The old and new start lines of `@@ -a,b +c,d @@`.
 fn hunk_starts(line: String): Vec[i64] {
   var out: Vec[i64] = [0, 0]
-  for word of line.words() {
+  for word in line.words() {
     if word.starts_with("-") || word.starts_with("+") {
       let num = word.slice(1, word.len).split(",")[0]
       let Option.Some(n) = num.parse_int() else { continue }
@@ -236,7 +236,7 @@ pub fn unquote(s: String): String {
 // The hunks of a file: the index of each `Hunk` line in `f.lines`.
 pub fn hunks(f: FileDiff): Vec[i64] {
   var out: Vec[i64] = []
-  for i of 0..f.lines.len {
+  for i in 0..f.lines.len {
     if f.lines[i].kind == LineKind.Hunk {
       out.push(i)
     }

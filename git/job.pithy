@@ -17,7 +17,7 @@ pub struct Job {
 // written as they are, not quoted, unless they hold control characters.
 pub fn start(repo: String, args: Vec[String]): Result[Job, os.Error] {
   var all = ["git", "-c", "core.quotePath=false", "-c", "color.ui=false"]
-  for a of args {
+  for a in args {
     all.push(a)
   }
   let p = try os.spawn(all, repo)
@@ -47,7 +47,7 @@ pub fn pump(mut j: Job): i64 {
     match os.read(j.proc.stdout, 65536) {
       Result.Ok(Option.Some(bytes)) => {
         got = bytes.len
-        for b of bytes {
+        for b in bytes {
           j.out.push(b)
         }
       }
@@ -57,7 +57,7 @@ pub fn pump(mut j: Job): i64 {
   if j.err_open {
     match os.read(j.proc.stderr, 65536) {
       Result.Ok(Option.Some(bytes)) => {
-        for b of bytes {
+        for b in bytes {
           j.errors.push(b)
         }
       }

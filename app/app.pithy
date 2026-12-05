@@ -178,15 +178,15 @@ pub fn run(repo: String): i32 {
 
 fn watched(app: App): Vec[i32] {
   var fds = view_fds(app.view)
-  for fd of status_fds(app.status) {
+  for fd in status_fds(app.status) {
     fds.push(fd)
   }
-  for fd of branches_fds(app.branches) {
+  for fd in branches_fds(app.branches) {
     fds.push(fd)
   }
   match app.job {
     Option.Some(j) => {
-      for fd of j.fds() {
+      for fd in j.fds() {
         fds.push(fd)
       }
     }
@@ -194,7 +194,7 @@ fn watched(app: App): Vec[i32] {
   }
   match app.changes_job {
     Option.Some(j) => {
-      for fd of j.fds() {
+      for fd in j.fds() {
         fds.push(fd)
       }
     }
@@ -426,7 +426,7 @@ fn say_error(mut app: App, message: String) {
   }
   // Git's message may run over several lines; the bottom line has one.
   var parts: Vec[String] = []
-  for line of message.split("\n") {
+  for line in message.split("\n") {
     let l = line.trim()
     if l.len > 0 {
       parts.push(l)
@@ -485,7 +485,7 @@ fn run_git(mut t: term.Term, mut app: App, args: Vec[String]): bool {
   var all = ["git"]
   // A commit message is shown by its first line.
   var short = ["git"]
-  for a of args {
+  for a in args {
     all.push(a)
     let lines = a.split("\n")
     short.push(if lines.len > 1 { lines[0] + "…" } else { a })
@@ -566,7 +566,7 @@ fn restart_log(mut app: App) {
 // Lays the graph out again. The changes row, when there is one, is row 0
 // of the graph, with a line down to the commit `HEAD` is on.
 fn relayout(mut app: App) {
-  for i of app.rows.len..app.commits.len {
+  for i in app.rows.len..app.commits.len {
     app.rows[app.commits[i].id] = i
   }
   let off = changes_rows(app)
@@ -576,10 +576,10 @@ fn relayout(mut app: App) {
     parents.push([])
     colours.push(0)
   }
-  for i of 0..app.commits.len {
+  for i in 0..app.commits.len {
     let c = app.commits[i]
     var ps: Vec[i64] = []
-    for id of c.parents {
+    for id in c.parents {
       let row = app.rows[id else -1]
       ps.push(if row < 0 { -1 } else { row + off })
     }
@@ -594,7 +594,7 @@ fn relayout(mut app: App) {
   app.graph = graph.layout(parents, colours)
   // The changes are not a commit yet: a hollow dot.
   if off > 0 && app.graph.rows.len > 0 {
-    for x of 0..app.graph.width {
+    for x in 0..app.graph.width {
       if app.graph.rows[0][x].ch == DOT {
         app.graph.rows[0][x].ch = WIP_DOT
       }
@@ -603,7 +603,7 @@ fn relayout(mut app: App) {
 }
 
 fn is_head(c: git.Commit): bool {
-  for r of c.refs {
+  for r in c.refs {
     if r.head || r.kind == git.RefKind.Head {
       return true
     }
@@ -735,7 +735,7 @@ fn rebase_after(app: App, c: git.Commit): Action {
   if !git.is_ancestor(app.repo, c.id) {
     return Action.Say(short + " is not on the current branch; pick a commit before HEAD to rebase the commits after it")
   }
-  for r of c.refs {
+  for r in c.refs {
     if r.head || r.kind == git.RefKind.Head {
       return Action.Say("there are no commits after HEAD to rebase")
     }
@@ -818,7 +818,7 @@ fn draw(mut b: term.Buffer, mut app: App) {
   b.put(w - term.text_width(count) - 1, 0, w, count, with_bg(fg(DIM), BAR))
 
   let graph_w = if app.graph.width < GRAPH_MAX { app.graph.width } else { GRAPH_MAX }
-  for row of 0..list_h {
+  for row in 0..list_h {
     let i = app.top + row
     if i >= app.commits.len {
       break
@@ -891,7 +891,7 @@ fn draw_graph(mut b: term.Buffer, app: App, i: i64, y: i64, graph_w: i64, base: 
     return
   }
   let cells = app.graph.rows[row]
-  for x of 0..graph_w {
+  for x in 0..graph_w {
     let cell = cells[x]
     if cell.ch != 0 {
       b.put(1 + x, y, 1 + graph_w, term.char_str(cell.ch), with_bg(fg(PALETTE[cell.colour]), bg_of(base)))
@@ -907,7 +907,7 @@ fn draw_changes(mut b: term.Buffer, app: App, y: i64, graph_w: i64) {
   var unstaged: i64 = 0
   var staged: i64 = 0
   var conflicts: i64 = 0
-  for e of app.changes.entries {
+  for e in app.changes.entries {
     if e.kind == git.EntryKind.Unmerged {
       conflicts += 1
     } else {
@@ -955,7 +955,7 @@ fn draw_commit(mut b: term.Buffer, app: App, i: i64, y: i64, graph_w: i64) {
   let author_x = date_x - 1 - author_w
   b.put(author_x, y, date_x - 1, c.author, with_fg(base, DIM))
   var x = 2 + graph_w
-  for r of c.refs {
+  for r in c.refs {
     x = b.put(x, y, author_x - 1, ref_text(r), ref_style(r, base)) + 1
   }
   b.put(x, y, author_x - 1, c.subject, base)
