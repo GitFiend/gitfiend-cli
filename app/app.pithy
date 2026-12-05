@@ -455,12 +455,9 @@ fn show(mut app: App, id: String) {
 fn load_more(mut app: App) {
   var finished = false
   var added: i64 = 0
-  match mut app.job {
-    Option.Some(j) => {
-      added = j.pump(mut app.commits)
-      finished = j.done()
-    }
-    Option.None => {}
+  if mut Option.Some(j) = app.job {
+    added = j.pump(mut app.commits)
+    finished = j.done()
   }
   if added > 0 {
     relayout(mut app)
@@ -650,12 +647,9 @@ fn restart_changes(mut app: App) {
 
 fn load_changes(mut app: App) {
   var finished = false
-  match mut app.changes_job {
-    Option.Some(j) => {
-      j.pump()
-      finished = j.done()
-    }
-    Option.None => {}
+  if mut Option.Some(j) = app.changes_job {
+    j.pump()
+    finished = j.done()
   }
   if !finished {
     return

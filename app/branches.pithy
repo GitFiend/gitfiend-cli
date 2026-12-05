@@ -71,12 +71,9 @@ fn branches_fds(v: BranchesView): Vec[i32] {
 // Reads what the job has written. Gives an error to show.
 fn branches_load(mut v: BranchesView): String {
   var finished = false
-  match mut v.job {
-    Option.Some(j) => {
-      j.pump()
-      finished = j.done()
-    }
-    Option.None => {}
+  if mut Option.Some(j) = v.job {
+    j.pump()
+    finished = j.done()
   }
   if !finished {
     return ""

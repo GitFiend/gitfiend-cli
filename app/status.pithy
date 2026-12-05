@@ -200,12 +200,9 @@ fn status_fds(v: StatusView): Vec[i32] {
 // Reads what the status and diff jobs have written.
 fn status_load(mut v: StatusView) {
   var status_done = false
-  match mut v.job {
-    Option.Some(j) => {
-      j.pump()
-      status_done = j.done()
-    }
-    Option.None => {}
+  if mut Option.Some(j) = v.job {
+    j.pump()
+    status_done = j.done()
   }
   if status_done {
     let Option.Some(j) = v.job else { return }
@@ -219,12 +216,9 @@ fn status_load(mut v: StatusView) {
     }
   }
   var diff_done = false
-  match mut v.diff_job {
-    Option.Some(j) => {
-      j.pump()
-      diff_done = j.done()
-    }
-    Option.None => {}
+  if mut Option.Some(j) = v.diff_job {
+    j.pump()
+    diff_done = j.done()
   }
   if diff_done {
     let Option.Some(j) = v.diff_job else { return }
