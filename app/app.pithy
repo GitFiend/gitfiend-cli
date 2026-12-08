@@ -83,6 +83,9 @@ struct App {
   // whether they commit the message written in the status view.
   run_next: Vec[String]
   committing: bool
+  // A commit has just worked: once the changes are loaded again, close the
+  // status view if none are left.
+  committed: bool
   // A message for the bottom line, until the next key.
   notice: String
   notice_error: bool
@@ -123,6 +126,7 @@ pub fn run(repo: String): i32 {
     answer: "",
     run_next: [],
     committing: false,
+    committed: false,
     notice: "",
     notice_error: false,
     error: "",
@@ -169,6 +173,7 @@ pub fn run(repo: String): i32 {
         clear_message(app.git_dir)
         app.status.msg = editor("")
         app.draft = ""
+        app.committed = true
       }
     }
   }
@@ -667,6 +672,15 @@ fn load_changes(mut app: App) {
   app.op = git.operation(app.git_dir)
   app.draft = subject(read_message(app.git_dir))
   let have = has_changes(app)
+  // After a commit that took every change, go back to the log, on the new
+  // commit. Not while a merge or rebase has stopped, which is continued
+  // from the status view.
+  if app.committed {
+    app.committed = false
+    if !have && app.op == git.Operation.Nothing && app.status.open {
+      app.status = closed_status()
+    }
+  }
   if have && !had {
     // Show the row if the log is at its top.
     if app.top == 0 {
