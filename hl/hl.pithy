@@ -320,7 +320,7 @@ pub fn line(l: Lang, text: String, mut state: State): Vec[Span] {
       while j < b.len && is_word(b[j]) {
         j += 1
       }
-      let word = text.slice(i, j)
+      let word = text[i..j]
       var k = j
       while k < b.len && b[k] == ' ' {
         k += 1

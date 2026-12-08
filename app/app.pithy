@@ -371,7 +371,7 @@ fn drop_last_char(s: String): String {
       break
     }
   }
-  return s.slice(0, n)
+  return s[..n]
 }
 
 fn answer(mut app: App, q: Ask, text: String) {
@@ -716,7 +716,7 @@ fn key(mut app: App, k: KeyEvent, page: i64): Action {
     return Action.Nothing
   }
   let c = app.commits[app.selected]
-  let short = c.id.slice(0, 7)
+  let short = c.id[..7]
   return match k.key {
     Key.Enter | Key.Char('l') | Key.Right => {
       app.view = open_view(app.repo, c)
@@ -731,7 +731,7 @@ fn key(mut app: App, k: KeyEvent, page: i64): Action {
 // Rebases the commits after `c` interactively. `c` must be on the current
 // branch: rebasing onto another commit would move the branch there.
 fn rebase_after(app: App, c: git.Commit): Action {
-  let short = c.id.slice(0, 7)
+  let short = c.id[..7]
   if !git.is_ancestor(app.repo, c.id) {
     return Action.Say(short + " is not on the current branch; pick a commit before HEAD to rebase the commits after it")
   }

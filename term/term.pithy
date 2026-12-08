@@ -181,6 +181,6 @@ pub fn wait(mut t: Term, watch: Vec[i32], timeout_ms: i64): Option[Event] {
 fn take_events(mut t: Term, flush: bool) {
   let used = parse_all(t.pending, mut t.events, flush)
   if used > 0 {
-    t.pending = t.pending.slice(used, t.pending.len)
+    t.pending = t.pending[used..]
   }
 }

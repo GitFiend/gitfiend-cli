@@ -235,7 +235,7 @@ fn draw_view(mut b: term.Buffer, v: CommitView) {
   let h = b.height
   let bar = with_bg(fg(TEXT), BAR)
   b.fill(0, 0, w, 1, bar)
-  let x = b.put(1, 0, w, v.commit.id.slice(0, min(8, v.commit.id.len)), with_bold(with_bg(fg(TAG), BAR)))
+  let x = b.put(1, 0, w, v.commit.id[..min(8, v.commit.id.len)], with_bold(with_bg(fg(TAG), BAR)))
   b.put(x + 2, 0, w - 1, v.commit.subject, bar)
 
   let lw = list_width(w)
@@ -315,7 +315,7 @@ fn short_path(p: String, room: i64): String {
   while start < p.len && p[start] >= 0x80 && p[start] < 0xC0 {
     start += 1
   }
-  return "…" + p.slice(start, p.len)
+  return "…" + p[start..]
 }
 
 fn status_letter(s: git.FileStatus): String {
@@ -366,13 +366,13 @@ fn draw_line(mut b: term.Buffer, l: ViewLine, x0: i64, y: i64) {
   var at: i64 = 0
   for s in l.spans {
     if s.start > at {
-      x = b.put(x, y, w, l.text.slice(at, s.start), base)
+      x = b.put(x, y, w, l.text[at..s.start], base)
     }
-    x = b.put(x, y, w, l.text.slice(s.start, s.end), with_fg(base, kind_colour(s.kind)))
+    x = b.put(x, y, w, l.text[s.start..s.end], with_fg(base, kind_colour(s.kind)))
     at = s.end
   }
   if at < l.text.len {
-    b.put(x, y, w, l.text.slice(at, l.text.len), base)
+    b.put(x, y, w, l.text[at..], base)
   }
 }
 

@@ -57,9 +57,9 @@ pub fn parse_branches(out: Vec[u8]): Vec[Branch] {
       subject: f[6],
     }
     if full.starts_with("refs/heads/") {
-      b.name = full.slice(11, full.len)
+      b.name = full[11..]
     } else if full.starts_with("refs/remotes/") {
-      b.name = full.slice(13, full.len)
+      b.name = full[13..]
       b.remote = true
       if b.name.ends_with("/HEAD") {
         continue
@@ -79,9 +79,9 @@ fn track(mut b: Branch, text: String) {
     if part == "gone" {
       b.gone = true
     } else if part.starts_with("ahead ") {
-      b.ahead = int(part.slice(6, part.len))
+      b.ahead = int(part[6..])
     } else if part.starts_with("behind ") {
-      b.behind = int(part.slice(7, part.len))
+      b.behind = int(part[7..])
     }
   }
 }
@@ -93,7 +93,7 @@ pub fn local_name(b: Branch): String {
     return b.name
   }
   let Option.Some(at) = b.name.find("/") else { return b.name }
-  return b.name.slice(at + 1, b.name.len)
+  return b.name[at + 1..]
 }
 
 // The arguments that check a branch out. A remote branch is checked out
@@ -128,7 +128,7 @@ pub fn create_branch(repo: String, name: String, at: String): Result[(), String]
 pub fn delete_args(b: Branch, force: bool): Vec[String] {
   if b.remote {
     let Option.Some(at) = b.name.find("/") else { return ["branch", "-d", "-r", b.name] }
-    return ["push", b.name.slice(0, at), "--delete", b.name.slice(at + 1, b.name.len)]
+    return ["push", b.name[..at], "--delete", b.name[at + 1..]]
   }
   return ["branch", if force { "-D" } else { "-d" }, b.name]
 }

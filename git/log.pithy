@@ -95,7 +95,7 @@ pub fn parse_records(b: Vec[u8], mut commits: Vec[Commit]): Vec[u8] {
   var i: i64 = 0
   while i < b.len {
     if b[i] == 0 {
-      match parse_commit(b.slice(start, i).utf8_lossy()) {
+      match parse_commit(b[start..i].utf8_lossy()) {
         Option.Some(c) => commits.push(c)
         Option.None => {}
       }
@@ -106,7 +106,7 @@ pub fn parse_records(b: Vec[u8], mut commits: Vec[Commit]): Vec[u8] {
   if start == 0 {
     return b
   }
-  return b.slice(start, b.len)
+  return b[start..]
 }
 
 // One record of `FORMAT`. A newline can start it: git separates records
@@ -141,24 +141,24 @@ pub fn parse_refs(text: String): Vec[Ref] {
     var name = part
     var head = false
     if name.starts_with("HEAD -> ") {
-      name = name.slice(8, name.len)
+      name = name[8..]
       head = true
     }
     if name.starts_with("tag: ") {
-      name = name.slice(5, name.len)
+      name = name[5..]
     }
     if name == "HEAD" {
       out.push(Ref { kind: RefKind.Head, name: "HEAD", head: false })
     } else if name.starts_with("refs/heads/") {
-      out.push(Ref { kind: RefKind.Branch, name: name.slice(11, name.len), head: head })
+      out.push(Ref { kind: RefKind.Branch, name: name[11..], head: head })
     } else if name.starts_with("refs/remotes/") {
-      let short = name.slice(13, name.len)
+      let short = name[13..]
       // `origin/HEAD` only says which branch a clone checked out.
       if !short.ends_with("/HEAD") {
         out.push(Ref { kind: RefKind.Remote, name: short, head: false })
       }
     } else if name.starts_with("refs/tags/") {
-      out.push(Ref { kind: RefKind.Tag, name: name.slice(10, name.len), head: false })
+      out.push(Ref { kind: RefKind.Tag, name: name[10..], head: false })
     }
   }
   return out

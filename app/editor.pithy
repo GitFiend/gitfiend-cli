@@ -24,21 +24,21 @@ fn editor(text: String): Editor {
 
 fn insert(mut e: Editor, s: String) {
   e.goal = -1
-  e.text = e.text.slice(0, e.at) + s + e.text.slice(e.at, e.text.len)
+  e.text = e.text[..e.at] + s + e.text[e.at..]
   e.at += s.len
 }
 
 fn backspace(mut e: Editor) {
   e.goal = -1
   let from = char_before(e.text, e.at)
-  e.text = e.text.slice(0, from) + e.text.slice(e.at, e.text.len)
+  e.text = e.text[..from] + e.text[e.at..]
   e.at = from
 }
 
 fn delete_forward(mut e: Editor) {
   e.goal = -1
   let to = char_after(e.text, e.at)
-  e.text = e.text.slice(0, e.at) + e.text.slice(to, e.text.len)
+  e.text = e.text[..e.at] + e.text[to..]
 }
 
 fn left(mut e: Editor) {
@@ -95,7 +95,7 @@ fn cursor(e: Editor): Pos {
       line += 1
     }
   }
-  return Pos { line: line, col: term.text_width(e.text.slice(line_start(e.text, e.at), e.at)) }
+  return Pos { line: line, col: term.text_width(e.text[line_start(e.text, e.at)..e.at]) }
 }
 
 // The start of the character before byte `at`.
@@ -145,7 +145,7 @@ fn at_column(s: String, start: i64, col: i64): i64 {
   var i = start
   while i < stop {
     let next = char_after(s, i)
-    if term.text_width(s.slice(start, next)) > col {
+    if term.text_width(s[start..next]) > col {
       break
     }
     i = next

@@ -2,7 +2,7 @@
 // place.
 
 fn at(e: Editor): String {
-  return e.text.slice(0, e.at) + "|" + e.text.slice(e.at, e.text.len)
+  return e.text[..e.at] + "|" + e.text[e.at..]
 }
 
 @test fn typing_and_deleting() {

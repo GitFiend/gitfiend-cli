@@ -6,7 +6,7 @@ fn show(l: Lang, lines: Vec[String]): Vec[String] {
   for text in lines {
     var parts: Vec[String] = []
     for s in line(l, text, mut state) {
-      parts.push(name(s.kind) + ":" + text.slice(s.start, s.end))
+      parts.push(name(s.kind) + ":" + text[s.start..s.end])
     }
     out.push(parts.join(" "))
   }

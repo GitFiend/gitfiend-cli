@@ -326,12 +326,12 @@ fn paste(b: Vec[u8], from: i64, start: i64, flush: bool): Parsed {
   var k = from
   while k + 5 < b.len {
     if b[k] == ESC && b[k + 1] == '[' && b[k + 2] == '2' && b[k + 3] == '0' && b[k + 4] == '1' && b[k + 5] == '~' {
-      return Parsed.Done(Event.Paste(lossy(b.slice(from, k))), k + 6 - start)
+      return Parsed.Done(Event.Paste(lossy(b[from..k])), k + 6 - start)
     }
     k += 1
   }
   if flush {
-    return Parsed.Done(Event.Paste(lossy(b.slice(from, b.len))), b.len - start)
+    return Parsed.Done(Event.Paste(lossy(b[from..])), b.len - start)
   }
   return Parsed.Incomplete
 }

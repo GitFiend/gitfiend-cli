@@ -70,8 +70,8 @@ pub fn parse_show(out: Vec[u8]): CommitDiff {
       break
     }
   }
-  let message = out.slice(0, split).utf8_lossy().trim()
-  let rest = if split < out.len { out.slice(split + 1, out.len) } else { [] }
+  let message = out[..split].utf8_lossy().trim()
+  let rest = if split < out.len { out[split + 1..] } else { [] }
   return CommitDiff { message: message, files: parse_diff(rest.utf8_lossy()) }
 }
 
@@ -83,7 +83,7 @@ pub fn parse_diff(text: String): Vec[FileDiff] {
   var new_no: i64 = 0
   for line in text.split("\n") {
     if line.starts_with("diff --git ") {
-      let p = diff_git_path(line.slice(11, line.len))
+      let p = diff_git_path(line[11..])
       files.push(
         FileDiff {
           header: [line],
@@ -121,7 +121,7 @@ pub fn parse_diff(text: String): Vec[FileDiff] {
     if line.len == 0 {
       continue
     }
-    let rest = line.slice(1, line.len)
+    let rest = line[1..]
     match line[0] {
       ' ' => {
         files[last].lines.push(DiffLine { kind: LineKind.Context, text: rest, old_no: old_no, new_no: new_no })
@@ -153,20 +153,20 @@ fn header_line(mut f: FileDiff, line: String) {
     f.status = FileStatus.Deleted
   } else if line.starts_with("rename from ") {
     f.status = FileStatus.Renamed
-    f.old_path = unquote(line.slice(12, line.len))
+    f.old_path = unquote(line[12..])
   } else if line.starts_with("rename to ") {
-    f.new_path = unquote(line.slice(10, line.len))
+    f.new_path = unquote(line[10..])
   } else if line.starts_with("copy from ") {
     f.status = FileStatus.Copied
-    f.old_path = unquote(line.slice(10, line.len))
+    f.old_path = unquote(line[10..])
   } else if line.starts_with("copy to ") {
-    f.new_path = unquote(line.slice(8, line.len))
+    f.new_path = unquote(line[8..])
   } else if line.starts_with("Binary files ") {
     f.binary = true
   } else if line.starts_with("--- a/") {
-    f.old_path = unquote(line.slice(6, line.len))
+    f.old_path = unquote(line[6..])
   } else if line.starts_with("+++ b/") {
-    f.new_path = unquote(line.slice(6, line.len))
+    f.new_path = unquote(line[6..])
   }
 }
 
@@ -176,14 +176,14 @@ fn diff_git_path(rest: String): String {
   let n = rest.len
   if n % 2 == 1 {
     let half = (n - 1) / 2
-    let a = rest.slice(0, half)
-    let b = rest.slice(half + 1, n)
-    if a.starts_with("a/") && b.starts_with("b/") && a.slice(2, a.len) == b.slice(2, b.len) {
-      return a.slice(2, a.len)
+    let a = rest[..half]
+    let b = rest[half + 1..n]
+    if a.starts_with("a/") && b.starts_with("b/") && a[2..] == b[2..] {
+      return a[2..]
     }
   }
   let Option.Some(i) = rest.find(" b/") else { return unquote(rest) }
-  return unquote(rest.slice(i + 3, n))
+  return unquote(rest[i + 3..n])
 }
 
 // The old and new start lines of `@@ -a,b +c,d @@`.
@@ -191,7 +191,7 @@ fn hunk_starts(line: String): Vec[i64] {
   var out: Vec[i64] = [0, 0]
   for word in line.words() {
     if word.starts_with("-") || word.starts_with("+") {
-      let num = word.slice(1, word.len).split(",")[0]
+      let num = word[1..].split(",")[0]
       let Option.Some(n) = num.parse_int() else { continue }
       out[if word.starts_with("-") { 0 } else { 1 }] = n
     }
