@@ -72,6 +72,8 @@ struct App {
   changes: git.Status
   draft: String
   changes_job: Option[git.Job]
+  // Whether `changes` has been loaded, with the branch and its upstream.
+  changes_loaded: bool
   op: git.Operation
   view: CommitView
   status: StatusView
@@ -118,6 +120,7 @@ pub fn run(repo: String): i32 {
     changes: no_changes(),
     draft: "",
     changes_job: Option.None,
+    changes_loaded: false,
     op: git.Operation.Nothing,
     view: closed_view(),
     status: closed_status(),
@@ -663,7 +666,10 @@ fn load_changes(mut app: App) {
   app.changes_job = Option.None
   let had = has_changes(app)
   match j.finish() {
-    Result.Ok(out) => app.changes = git.parse_status(out)
+    Result.Ok(out) => {
+      app.changes = git.parse_status(out)
+      app.changes_loaded = true
+    }
     Result.Err(message) => {
       app.changes = no_changes()
       say_error(mut app, message)
@@ -823,8 +829,11 @@ fn draw(mut b: term.Buffer, mut app: App) {
 
   let bar = with_bg(fg(TEXT), BAR)
   b.fill(0, 0, w, 1, bar)
-  let x = b.put(1, 0, w, "gitfiend", with_bold(bar))
-  b.put(x + 2, 0, w, app.repo, with_bg(fg(DIM), BAR))
+  var x = b.put(1, 0, w, "gitfiend", with_bold(bar))
+  x = b.put(x + 2, 0, w, app.repo, with_bg(fg(DIM), BAR))
+  if app.changes_loaded {
+    draw_branch_sync(mut b, x + 2, app.changes)
+  }
   var count = app.commits.len.str() + " commits"
   if app.job != Option.None {
     count += ", loading…"
@@ -850,6 +859,28 @@ fn draw(mut b: term.Buffer, mut app: App) {
   } else {
     b.put(1, h - 1, w, "enter open · s changes · b branches · n branch · i rebase -i · f fetch · p pull · P push · q quit", with_bg(fg(DIM), BAR))
   }
+}
+
+// The branch `HEAD` is on, its upstream, and how many commits there are to
+// push (↑) and to pull (↓), on the top bar from `x`. Returns where it ends.
+fn draw_branch_sync(mut b: term.Buffer, x: i64, s: git.Status): i64 {
+  let w = b.width
+  let on = if s.branch.len > 0 { "on " + s.branch } else { "HEAD detached" }
+  var at = b.put(x, 0, w, on, with_bg(fg(BRANCH), BAR))
+  if s.branch.len == 0 {
+    return at
+  }
+  if s.upstream.len == 0 {
+    return b.put(at + 1, 0, w, "not pushed", with_bg(fg(DIM), BAR))
+  }
+  at = b.put(at + 1, 0, w, s.upstream, with_bg(fg(DIM), BAR))
+  if s.ahead > 0 {
+    at = b.put(at + 1, 0, w, "↑" + s.ahead.str(), with_bold(with_bg(fg(TAG), BAR)))
+  }
+  if s.behind > 0 {
+    at = b.put(at + 1, 0, w, "↓" + s.behind.str(), with_bold(with_bg(fg(TAG), BAR)))
+  }
+  return at
 }
 
 // The question being asked, or a notice, over a view's bottom line.
