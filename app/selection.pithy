@@ -1,0 +1,181 @@
+// Which changes the next commit leaves out. Every change is in it unless it
+// is left out here, as a whole file or as hunks of one, so new changes are
+// committed without being staged first. Kept in the git directory, as the
+// message is, until the files are no longer changed.
+
+import "os"
+
+// A hunk left out, known by its `git.hunk_key`.
+struct LeftOutHunk {
+  path: String
+  key: String
+}
+
+struct Selection {
+  files: Vec[String]
+  hunks: Vec[LeftOutHunk]
+}
+
+enum Inclusion {
+  Whole
+  Part
+  LeftOut
+}
+
+fn no_selection(): Selection {
+  return Selection { files: [], hunks: [] }
+}
+
+fn inclusion(s: Selection, path: String): Inclusion {
+  if s.files.contains(path) {
+    return Inclusion.LeftOut
+  }
+  for h in s.hunks {
+    if h.path == path {
+      return Inclusion.Part
+    }
+  }
+  return Inclusion.Whole
+}
+
+fn hunk_left_out(s: Selection, path: String, key: String): bool {
+  if s.files.contains(path) {
+    return true
+  }
+  for h in s.hunks {
+    if h.path == path && h.key == key {
+      return true
+    }
+  }
+  return false
+}
+
+// The keys of the hunks of a file that are left out, one by one.
+fn left_out_keys(s: Selection, path: String): Vec[String] {
+  var out: Vec[String] = []
+  for h in s.hunks {
+    if h.path == path {
+      out.push(h.key)
+    }
+  }
+  return out
+}
+
+fn forget_hunks(mut s: Selection, path: String) {
+  s.hunks.retain(fn(h) { return h.path != path })
+}
+
+// Leaves a file out, or puts all of it back when it is left out.
+fn toggle_file(mut s: Selection, path: String) {
+  if s.files.contains(path) {
+    s.files.retain(fn(p) { return p != path })
+  } else {
+    forget_hunks(mut s, path)
+    s.files.push(path)
+  }
+}
+
+// Leaves out one hunk of a file, or puts it back. `keys` are all the file's
+// hunks.
+fn toggle_hunk(mut s: Selection, path: String, key: String, keys: Vec[String]) {
+  if s.files.contains(path) {
+    // Put back this hunk alone.
+    s.files.retain(fn(p) { return p != path })
+    for k in keys {
+      if k != key {
+        s.hunks.push(LeftOutHunk { path: path, key: k })
+      }
+    }
+    return
+  }
+  if hunk_left_out(s, path, key) {
+    s.hunks.retain(fn(h) { return h.path != path || h.key != key })
+    return
+  }
+  s.hunks.push(LeftOutHunk { path: path, key: key })
+  // With every hunk left out, it is the file.
+  for k in keys {
+    if !hunk_left_out(s, path, k) {
+      return
+    }
+  }
+  toggle_file(mut s, path)
+}
+
+fn include_all(mut s: Selection) {
+  s.files = []
+  s.hunks = []
+}
+
+fn leave_out_all(mut s: Selection, paths: Vec[String]) {
+  s.hunks = []
+  s.files = paths
+}
+
+// Forgets what is left out of files that are no longer changed.
+fn keep_changed(mut s: Selection, paths: Vec[String]) {
+  s.files.retain(fn(p) { return paths.contains(p) })
+  s.hunks.retain(fn(h) { return paths.contains(h.path) })
+}
+
+// Forgets the hunks left out of a file that it no longer has.
+fn keep_hunks(mut s: Selection, path: String, keys: Vec[String]) {
+  s.hunks.retain(fn(h) { return h.path != path || keys.contains(h.key) })
+}
+
+// ---- keeping it ----
+
+fn selection_path(git_dir: String): String {
+  return git_dir + "/gitfiend-left-out"
+}
+
+// Records ending in a zero byte: `f` and a path for a file, or `h`, a path
+// and a hunk's key for a hunk.
+fn encode_selection(s: Selection): String {
+  var out = ""
+  for p in s.files {
+    out += "f\x00" + p + "\x00"
+  }
+  for h in s.hunks {
+    out += "h\x00" + h.path + "\x00" + h.key + "\x00"
+  }
+  return out
+}
+
+fn decode_selection(text: String): Selection {
+  var s = no_selection()
+  let fields = text.split("\x00")
+  var i: i64 = 0
+  while i + 1 < fields.len {
+    if fields[i] == "f" {
+      s.files.push(fields[i + 1])
+      i += 2
+    } else if fields[i] == "h" && i + 2 < fields.len {
+      s.hunks.push(LeftOutHunk { path: fields[i + 1], key: fields[i + 2] })
+      i += 3
+    } else {
+      break
+    }
+  }
+  return s
+}
+
+fn read_selection(git_dir: String): Selection {
+  return match os.read_file(selection_path(git_dir)) {
+    Result.Ok(text) => decode_selection(text)
+    Result.Err(_) => no_selection()
+  }
+}
+
+fn write_selection(git_dir: String, s: Selection): Result[(), String] {
+  let path = selection_path(git_dir)
+  let r = if s.files.len == 0 && s.hunks.len == 0 {
+    if os.exists(path) { os.remove(path) } else { Result.Ok(()) }
+  } else {
+    os.write_file(path, encode_selection(s))
+  }
+  return match r {
+    Result.Ok(_) => Result.Ok(())
+    Result.Err(e) => Result.Err("cannot save what is left out: " + e.message)
+  }
+}

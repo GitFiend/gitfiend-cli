@@ -59,7 +59,7 @@ fn branch(name: String, remote: bool): Branch {
 }
 
 fn on(branch: String, upstream: String): Status {
-  return Status { branch: branch, upstream: upstream, ahead: 0, behind: 0, entries: [] }
+  return Status { branch: branch, upstream: upstream, ahead: 0, behind: 0, entries: [], initial: false }
 }
 
 @test fn pushes_to_the_upstream_or_sets_one() {

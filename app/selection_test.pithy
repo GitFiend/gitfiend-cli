@@ -1,0 +1,63 @@
+@test fn everything_is_in_by_default() {
+  let s = no_selection()
+  assert(inclusion(s, "a") == Inclusion.Whole)
+  assert(!hunk_left_out(s, "a", "k"))
+}
+
+@test fn a_file_is_left_out_and_put_back() {
+  var s = no_selection()
+  toggle_file(mut s, "a")
+  assert(inclusion(s, "a") == Inclusion.LeftOut)
+  assert(hunk_left_out(s, "a", "k"))
+  toggle_file(mut s, "a")
+  assert(inclusion(s, "a") == Inclusion.Whole)
+}
+
+@test fn leaving_out_a_partly_left_out_file_forgets_its_hunks() {
+  var s = no_selection()
+  toggle_hunk(mut s, "a", "1", ["1", "2"])
+  assert(inclusion(s, "a") == Inclusion.Part)
+  toggle_file(mut s, "a")
+  assert(inclusion(s, "a") == Inclusion.LeftOut)
+  toggle_file(mut s, "a")
+  assert(inclusion(s, "a") == Inclusion.Whole)
+}
+
+@test fn hunks_are_left_out_one_by_one() {
+  var s = no_selection()
+  let keys = ["1", "2"]
+  toggle_hunk(mut s, "a", "1", keys)
+  assert(hunk_left_out(s, "a", "1") && !hunk_left_out(s, "a", "2"))
+  assert_eq(left_out_keys(s, "a"), ["1"])
+  // The last hunk left out leaves out the file.
+  toggle_hunk(mut s, "a", "2", keys)
+  assert(inclusion(s, "a") == Inclusion.LeftOut)
+  // A hunk of a file left out goes back alone.
+  toggle_hunk(mut s, "a", "1", keys)
+  assert(inclusion(s, "a") == Inclusion.Part)
+  assert(!hunk_left_out(s, "a", "1") && hunk_left_out(s, "a", "2"))
+  toggle_hunk(mut s, "a", "2", keys)
+  assert(inclusion(s, "a") == Inclusion.Whole)
+}
+
+@test fn files_no_longer_changed_are_forgotten() {
+  var s = no_selection()
+  toggle_file(mut s, "a")
+  toggle_file(mut s, "b")
+  toggle_hunk(mut s, "c", "1", ["1", "2"])
+  toggle_hunk(mut s, "c", "3", ["1", "2", "3"])
+  keep_changed(mut s, ["b", "c"])
+  assert_eq(s.files, ["b"])
+  keep_hunks(mut s, "c", ["2", "3"])
+  assert_eq(left_out_keys(s, "c"), ["3"])
+}
+
+@test fn a_selection_is_kept_as_text() {
+  var s = no_selection()
+  toggle_file(mut s, "a file")
+  toggle_hunk(mut s, "b", "-x\n+y\n", ["-x\n+y\n", "+z\n"])
+  let back = decode_selection(encode_selection(s))
+  assert_eq(back.files, ["a file"])
+  assert_eq(left_out_keys(back, "b"), ["-x\n+y\n"])
+  assert_eq(decode_selection("").files.len, 0)
+}

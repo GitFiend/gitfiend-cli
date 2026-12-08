@@ -1,5 +1,5 @@
-// The working tree's status, from `git status --porcelain=v2`, and the
-// commands that stage and unstage changes.
+// The working tree's status, from `git status --porcelain=v2`, the diff of
+// a changed file, and staging what a commit takes.
 
 import "os"
 import "time"
@@ -32,14 +32,20 @@ pub struct Status {
   pub ahead: i64
   pub behind: i64
   pub entries: Vec[Entry]
+  // Whether the repository has no commits yet.
+  pub initial: bool
 }
 
-pub fn has_staged(e: Entry): bool {
-  return e.kind != EntryKind.Unmerged && e.kind != EntryKind.Untracked && e.staged != '.'
-}
-
-pub fn has_unstaged(e: Entry): bool {
-  return e.kind == EntryKind.Unmerged || e.kind == EntryKind.Untracked || e.unstaged != '.'
+// One letter for all of a file's changes since `HEAD`, staged or not.
+pub fn letter(e: Entry): u8 {
+  return match e.kind {
+    EntryKind.Unmerged => 'U'
+    EntryKind.Untracked => '?'
+    EntryKind.Renamed => 'R'
+    EntryKind.Changed => {
+      if e.unstaged == 'D' || e.staged == '.' { e.unstaged } else { e.staged }
+    }
+  }
 }
 
 pub fn start_status(repo: String): Result[Job, os.Error] {
@@ -49,13 +55,15 @@ pub fn start_status(repo: String): Result[Job, os.Error] {
 // What `start_status`'s job wrote: records ending in a zero byte, a renamed
 // file's record followed by one more, its old path.
 pub fn parse_status(out: Vec[u8]): Status {
-  var s = Status { branch: "", upstream: "", ahead: 0, behind: 0, entries: [] }
+  var s = Status { branch: "", upstream: "", ahead: 0, behind: 0, entries: [], initial: false }
   let fields = out.utf8_lossy().split("\x00")
   var i: i64 = 0
   while i < fields.len {
     let f = fields[i]
     i += 1
-    if f.starts_with("# branch.head ") {
+    if f == "# branch.oid (initial)" {
+      s.initial = true
+    } else if f.starts_with("# branch.head ") {
       let head = f[14..]
       s.branch = if head == "(detached)" { "" } else { head }
     } else if f.starts_with("# branch.upstream ") {
@@ -105,57 +113,97 @@ fn after_spaces(s: String, n: i64): String {
   return ""
 }
 
-// The diff of a file's unstaged or staged changes. An untracked file is
-// shown whole, as added.
-pub fn start_file_diff(repo: String, e: Entry, staged: bool): Result[Job, os.Error] {
+// The tree of a repository with no commits, to compare its files with.
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+// The diff of all of a file's changes, from `HEAD` to the working tree,
+// staged or not. An untracked file is shown whole, as added.
+pub fn start_file_diff(repo: String, s: Status, e: Entry): Result[Job, os.Error] {
+  return start(repo, file_diff_args(s, e))
+}
+
+fn file_diff_args(s: Status, e: Entry): Vec[String] {
   if e.kind == EntryKind.Untracked {
-    return start(repo, ["diff", "--no-index", "--", "/dev/null", e.path])
+    return ["diff", "--no-index", "--", "/dev/null", e.path]
   }
-  var args = ["diff", "-M"]
-  if staged {
-    args.push("--cached")
-  }
-  args.push("--")
-  if e.kind == EntryKind.Renamed && staged {
+  var args = ["diff", "-M", if s.initial { EMPTY_TREE } else { "HEAD" }, "--"]
+  if e.kind == EntryKind.Renamed {
     args.push(e.orig_path)
   }
   args.push(e.path)
-  return start(repo, args)
+  return args
 }
 
 // ---- changing the index ----
 
-// Stages all of a file's changes, including its deletion.
-pub fn stage_file(repo: String, e: Entry): Result[(), String] {
-  return done_ok(run(repo, ["add", "-A", "--", e.path]))
+// A file to commit only some hunks of: those whose `hunk_key` is not in
+// `left_out`.
+pub struct PartEntry {
+  pub entry: Entry
+  pub left_out: Vec[String]
 }
 
-// Unstages all of a file's changes. In a repository with no commits yet,
-// that takes it out of the index.
-pub fn unstage_file(repo: String, e: Entry): Result[(), String] {
-  var paths = [e.path]
-  if e.kind == EntryKind.Renamed {
-    paths.push(e.orig_path)
+// Makes the index hold what the next commit takes, whatever it held before:
+// the changes of the files in `whole`, and of the files in `parts` the hunks
+// that are not left out. The rest of the working tree is left as it is.
+pub fn stage_for_commit(repo: String, s: Status, whole: Vec[Entry], parts: Vec[PartEntry]): Result[(), String] {
+  let clear = if s.initial { ["rm", "--cached", "-q", "-r", "--ignore-unmatch", "."] } else { ["reset", "-q"] }
+  match done_ok(run(repo, clear)) {
+    Result.Ok(_) => {}
+    Result.Err(e) => return Result.Err(e)
   }
-  var args = ["restore", "--staged", "--"]
-  if !has_head(repo) {
-    args = ["rm", "--cached", "-q", "-r", "--"]
+  if whole.len > 0 {
+    var args = ["add", "-A", "--"]
+    for e in whole {
+      args.push(e.path)
+      if e.kind == EntryKind.Renamed {
+        args.push(e.orig_path)
+      }
+    }
+    match done_ok(run(repo, args)) {
+      Result.Ok(_) => {}
+      Result.Err(e) => return Result.Err(e)
+    }
   }
-  for p in paths {
-    args.push(p)
+  for p in parts {
+    match stage_part(repo, s, p) {
+      Result.Ok(_) => {}
+      Result.Err(e) => return Result.Err(e)
+    }
   }
-  return done_ok(run(repo, args))
+  return Result.Ok(())
 }
 
+// Stages the hunks of a file that are not left out, from the last, so that
+// the line numbers of those before it still hold.
+fn stage_part(repo: String, s: Status, p: PartEntry): Result[(), String] {
+  let out = match run(repo, file_diff_args(s, p.entry)) {
+    Result.Ok(out) => out
+    Result.Err(e) => return Result.Err(e)
+  }
+  let files = parse_diff(out.utf8_lossy())
+  if files.len == 0 {
+    return Result.Ok(())
+  }
+  let f = files[0]
+  let hunks = f.hunks()
+  var i = hunks.len
+  while i > 0 {
+    i -= 1
+    if !p.left_out.contains(f.hunk_key(hunks[i])) {
+      match apply_hunk(repo, f, hunks[i], false) {
+        Result.Ok(_) => {}
+        Result.Err(e) => return Result.Err(e)
+      }
+    }
+  }
+  return Result.Ok(())
+}
+
+// Stages every change, for a commit that ends a merge or a step of a rebase,
+// which takes all of them.
 pub fn stage_all(repo: String): Result[(), String] {
   return done_ok(run(repo, ["add", "-A"]))
-}
-
-pub fn unstage_all(repo: String): Result[(), String] {
-  if !has_head(repo) {
-    return done_ok(run(repo, ["rm", "--cached", "-q", "-r", "."]))
-  }
-  return done_ok(run(repo, ["reset", "-q"]))
 }
 
 // Stages one hunk of an unstaged diff, or unstages one of a staged diff,
@@ -178,13 +226,6 @@ pub fn apply_hunk(repo: String, f: FileDiff, at: i64, unstage: bool): Result[(),
   let result = done_ok(run(repo, args))
   let _ = os.remove(file)
   return result
-}
-
-fn has_head(repo: String): bool {
-  return match run(repo, ["rev-parse", "--verify", "-q", "HEAD"]) {
-    Result.Ok(_) => true
-    Result.Err(_) => false
-  }
 }
 
 fn done_ok(r: Result[Vec[u8], String]): Result[(), String] {

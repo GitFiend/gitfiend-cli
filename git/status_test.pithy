@@ -30,12 +30,25 @@ fn records(parts: Vec[String]): Vec[u8] {
   assert_eq(s.entries.len, 5)
   let a = s.entries[0]
   assert_eq(a.path, "src/a file.rs")
-  assert(!a.has_staged() && a.has_unstaged())
-  assert(s.entries[1].has_staged() && !s.entries[1].has_unstaged())
+  assert_eq(a.letter(), 'M')
+  assert_eq(s.entries[1].letter(), 'A')
+  assert(!s.initial)
   assert_eq(s.entries[2].path, "to.txt")
   assert_eq(s.entries[2].orig_path, "from.txt")
-  assert(s.entries[3].kind == EntryKind.Unmerged && s.entries[3].has_unstaged() && !s.entries[3].has_staged())
+  assert_eq(s.entries[2].letter(), 'R')
+  assert(s.entries[3].kind == EntryKind.Unmerged)
+  assert_eq(s.entries[3].letter(), 'U')
   assert(s.entries[4].kind == EntryKind.Untracked)
+  assert_eq(s.entries[4].letter(), '?')
+}
+
+@test fn a_repository_with_no_commits_is_initial() {
+  assert(parse_status(records(["# branch.oid (initial)", "# branch.head main"])).initial)
+}
+
+@test fn a_deletion_shows_over_a_staged_change() {
+  let s = parse_status(records(["1 MD N... 100644 100644 000000 aaa bbb gone.txt"]))
+  assert_eq(s.entries[0].letter(), 'D')
 }
 
 @test fn a_detached_head_has_no_branch() {
@@ -104,24 +117,50 @@ fn cleanup(dir: String) {
   let _ = os.run(["rm", "-rf", dir], "")
 }
 
-@test fn stages_and_unstages_files() {
+fn named(s: Status, path: String): Entry {
+  for e in s.entries {
+    if e.path == path {
+      return e
+    }
+  }
+  assert(false)
+  return s.entries[0]
+}
+
+fn cached_names(dir: String): String {
+  let Result.Ok(out) = run(dir, ["diff", "--cached", "--name-only"]) else {
+    assert(false)
+  }
+  return out.utf8_lossy().trim()
+}
+
+@test fn stages_what_the_commit_takes() {
   let dir = repo()
+  // Lines 1 and 10 change: two hunks.
   write(dir, "a.txt", numbered("changed"))
   write(dir, "b.txt", "new\n")
-  var s = status(dir)
-  assert_eq(s.branch, "main")
-  assert_eq(s.entries.len, 2)
-  assert(stage_file(dir, s.entries[1]) == Result.Ok(()))
-  s = status(dir)
-  let b = s.entries[1]
-  assert_eq(b.path, "b.txt")
-  assert(b.has_staged())
-  assert(unstage_file(dir, b) == Result.Ok(()))
-  assert(status(dir).entries[1].kind == EntryKind.Untracked)
+  write(dir, "c.txt", "left out\n")
+  // Whatever was staged before is not kept.
+  git(dir, ["add", "c.txt"])
+  let s = status(dir)
+  assert_eq(s.entries.len, 3)
+  let Result.Ok(out) = run(dir, ["diff", "HEAD", "--", "a.txt"]) else {
+    assert(false)
+  }
+  let f = parse_diff(out.utf8_lossy())[0]
+  let keys = f.hunk_keys()
+  assert_eq(keys.len, 2)
+  assert_eq(keys[0], "-1\n+changed\n")
+  let part = PartEntry { entry: named(s, "a.txt"), left_out: [keys[0]] }
+  assert(stage_for_commit(dir, s, [named(s, "b.txt")], [part]) == Result.Ok(()))
+  assert_eq(cached_names(dir), "a.txt\nb.txt")
+  let staged = diff(dir, true)
+  assert_eq(staged.hunks().len, 1)
+  assert_eq(staged.hunk_key(staged.hunks()[0]), "-10\n+changed\n")
+  // The working tree keeps every change.
+  assert_eq(status(dir).entries.len, 3)
   assert(stage_all(dir) == Result.Ok(()))
-  assert(status(dir).entries[0].has_staged())
-  assert(unstage_all(dir) == Result.Ok(()))
-  assert(!status(dir).entries[0].has_staged())
+  assert_eq(cached_names(dir), "a.txt\nb.txt\nc.txt")
   cleanup(dir)
 }
 
@@ -142,15 +181,17 @@ fn cleanup(dir: String) {
   cleanup(dir)
 }
 
-@test fn unstages_in_a_repository_with_no_commits() {
+@test fn stages_in_a_repository_with_no_commits() {
   let Result.Ok(made) = os.run(["mktemp", "-d"], "") else { return }
   let dir = made.stdout.utf8_lossy().trim()
   git(dir, ["init", "-q"])
   write(dir, "x.txt", "x\n")
-  assert(stage_all(dir) == Result.Ok(()))
-  let e = status(dir).entries[0]
-  assert(e.has_staged())
-  assert(unstage_file(dir, e) == Result.Ok(()))
-  assert(status(dir).entries[0].kind == EntryKind.Untracked)
+  write(dir, "y.txt", "y\n")
+  git(dir, ["add", "y.txt"])
+  let s = status(dir)
+  assert(s.initial)
+  assert_eq(s.entries.len, 2)
+  assert(stage_for_commit(dir, s, [named(s, "x.txt")], []) == Result.Ok(()))
+  assert_eq(cached_names(dir), "x.txt")
   cleanup(dir)
 }

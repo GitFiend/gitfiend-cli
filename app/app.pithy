@@ -614,7 +614,7 @@ fn is_head(c: git.Commit): bool {
 // ---- the changes row ----
 
 fn no_changes(): git.Status {
-  return git.Status { branch: "", upstream: "", ahead: 0, behind: 0, entries: [] }
+  return git.Status { branch: "", upstream: "", ahead: 0, behind: 0, entries: [], initial: false }
 }
 
 fn has_changes(app: App): bool {
@@ -899,24 +899,18 @@ fn draw_graph(mut b: term.Buffer, app: App, i: i64, y: i64, graph_w: i64, base: 
   }
 }
 
-// The changes row: how many files are unstaged, staged and in conflict, and
-// a command that stopped.
+// The changes row: how many files are changed and in conflict, and a
+// command that stopped.
 fn draw_changes(mut b: term.Buffer, app: App, y: i64, graph_w: i64) {
   let base = row_style(mut b, app, CHANGES, y)
   draw_graph(mut b, app, CHANGES, y, graph_w, base)
-  var unstaged: i64 = 0
-  var staged: i64 = 0
+  var changed: i64 = 0
   var conflicts: i64 = 0
   for e in app.changes.entries {
     if e.kind == git.EntryKind.Unmerged {
       conflicts += 1
     } else {
-      if e.has_unstaged() {
-        unstaged += 1
-      }
-      if e.has_staged() {
-        staged += 1
-      }
+      changed += 1
     }
   }
   let w = b.width
@@ -930,11 +924,8 @@ fn draw_changes(mut b: term.Buffer, app: App, y: i64, graph_w: i64) {
   if conflicts > 0 {
     x = b.put(x + 1, y, w, count_of(conflicts, "conflict"), with_fg(base, ERROR))
   }
-  if unstaged > 0 {
-    x = b.put(x + 1, y, w, unstaged.str() + " unstaged", with_fg(base, TAG))
-  }
-  if staged > 0 {
-    b.put(x + 1, y, w, staged.str() + " staged", with_fg(base, BRANCH))
+  if changed > 0 {
+    b.put(x + 1, y, w, changed.str() + " changed", with_fg(base, TAG))
   }
 }
 

@@ -1,19 +1,19 @@
-// The status view: the working tree's changes, unstaged and staged, with
-// the diff of the file selected. Files and single hunks are staged and
-// unstaged here. The first entry, "Message", is the commit message, kept in
-// the git directory until it is committed; `c` commits with it, or through
-// `$EDITOR` when it is empty. When a merge or rebase has stopped, `C`
-// continues it and `A` aborts it.
+// The status view: the working tree's changes since `HEAD`, with the diff
+// of the file selected. The next commit takes every change except those
+// left out here, as whole files or single hunks (see `Selection`); git's
+// index is only made to match when committing. The first entry, "Message",
+// is the commit message, kept in the git directory until it is committed;
+// `c` commits with it, or opens it for writing when it is empty. When a merge
+// or rebase has stopped, the commit takes every change, `C` continues it and
+// `A` aborts it.
 
 import "os"
 import "gitfiend/git"
 import "gitfiend/term" { Color, Key, KeyEvent, MouseKind, Style, fg, with_bg, with_bold, with_reverse }
 
-// A row of the list: a section's heading, a file of a section, or the
-// message.
+// A row of the list: the heading, a file, or the message.
 struct Row {
   heading: String
-  staged: bool
   // The file's index in the status's entries, or `HEADING` or `MESSAGE`.
   entry: i64
 }
@@ -37,7 +37,7 @@ struct StatusView {
   file: git.FileDiff
   lines: Vec[ViewLine]
   scroll: i64
-  // Keys go to the diff, to pick and stage hunks, rather than the list.
+  // Keys go to the diff, to pick hunks to leave out, rather than the list.
   in_diff: bool
   hunk: i64
   // The commit message, and whether keys go to it.
@@ -47,7 +47,8 @@ struct StatusView {
   // After a reload, select this file again if it is still there, or else
   // the row at the same place.
   keep_path: String
-  keep_staged: bool
+  // What the next commit leaves out.
+  sel: Selection
 }
 
 fn closed_status(): StatusView {
@@ -57,7 +58,7 @@ fn closed_status(): StatusView {
     git_dir: "",
     op: git.Operation.Nothing,
     job: Option.None,
-    status: git.Status { branch: "", upstream: "", ahead: 0, behind: 0, entries: [] },
+    status: git.Status { branch: "", upstream: "", ahead: 0, behind: 0, entries: [], initial: false },
     rows: [],
     selected: 0,
     diff_job: Option.None,
@@ -71,7 +72,7 @@ fn closed_status(): StatusView {
     editing: false,
     message: "",
     keep_path: "",
-    keep_staged: false,
+    sel: no_selection(),
   }
 }
 
@@ -81,6 +82,7 @@ fn open_status(repo: String, git_dir: String): StatusView {
   v.repo = repo
   v.git_dir = git_dir
   v.msg = editor(read_message(git_dir))
+  v.sel = read_selection(git_dir)
   // Open on the first file, after the message and a heading.
   v.selected = 2
   reload(mut v)
@@ -133,10 +135,49 @@ fn edit_message(mut v: StatusView) {
   v.editing = true
 }
 
-// Commits with the message, or through `$EDITOR` when there is none.
-fn commit(v: StatusView): Action {
+// Stages what the commit takes, then commits with the message. With no
+// message yet, opens it for writing instead.
+fn commit(mut v: StatusView): Action {
   let text = v.msg.text.trim()
-  return if text.len == 0 { Action.Run(["commit"]) } else { Action.Commit(["commit", "--message", text]) }
+  if text.len == 0 {
+    edit_message(mut v)
+    return Action.Nothing
+  }
+  if v.job != Option.None {
+    return Action.Say("The changes are still loading")
+  }
+  let staged = if v.op != git.Operation.Nothing { git.stage_all(v.repo) } else { stage_selected(v) }
+  match staged {
+    Result.Ok(_) => {}
+    Result.Err(e) => {
+      reload(mut v)
+      return Action.Say(e)
+    }
+  }
+  return Action.Commit(["commit", "--message", text])
+}
+
+fn stage_selected(v: StatusView): Result[(), String] {
+  var whole: Vec[git.Entry] = []
+  var parts: Vec[git.PartEntry] = []
+  for e in v.status.entries {
+    match inclusion(v.sel, e.path) {
+      Inclusion.Whole => whole.push(e)
+      Inclusion.Part => parts.push(git.PartEntry { entry: e, left_out: left_out_keys(v.sel, e.path) })
+      Inclusion.LeftOut => {}
+    }
+  }
+  if whole.len == 0 && parts.len == 0 {
+    return Result.Err("Nothing to commit: every change is left out")
+  }
+  return git.stage_for_commit(v.repo, v.status, whole, parts)
+}
+
+fn save_selection(mut v: StatusView) {
+  match write_selection(v.git_dir, v.sel) {
+    Result.Ok(_) => {}
+    Result.Err(e) => v.message = e
+  }
 }
 
 fn message_key(mut v: StatusView, k: KeyEvent) {
@@ -210,6 +251,12 @@ fn status_load(mut v: StatusView) {
     match j.finish() {
       Result.Ok(out) => {
         v.status = git.parse_status(out)
+        var paths: Vec[String] = []
+        for e in v.status.entries {
+          paths.push(e.path)
+        }
+        keep_changed(mut v.sel, paths)
+        save_selection(mut v)
         build_rows(mut v)
       }
       Result.Err(message) => v.message = message
@@ -230,6 +277,10 @@ fn status_load(mut v: StatusView) {
         if v.has_file {
           v.file = files[0]
           v.lines = view_lines(v.file)
+          if parts_allowed(v) {
+            keep_hunks(mut v.sel, v.file.path(), v.file.hunk_keys())
+            save_selection(mut v)
+          }
         }
         v.hunk = clamp(v.hunk, 0, hunk_count(v) - 1)
         show_hunk(mut v)
@@ -241,36 +292,20 @@ fn status_load(mut v: StatusView) {
 
 fn build_rows(mut v: StatusView) {
   let old = v.selected
-  var rows = [Row { heading: "Message", staged: false, entry: MESSAGE }]
-  var unstaged: Vec[Row] = []
-  var staged: Vec[Row] = []
-  for i in 0..v.status.entries.len {
-    let e = v.status.entries[i]
-    if e.has_unstaged() {
-      unstaged.push(Row { heading: "", staged: false, entry: i })
-    }
-    if e.has_staged() {
-      staged.push(Row { heading: "", staged: true, entry: i })
-    }
-  }
-  if unstaged.len > 0 {
-    rows.push(Row { heading: "Unstaged (" + unstaged.len.str() + ")", staged: false, entry: HEADING })
-    for r in unstaged {
-      rows.push(r)
-    }
-  }
-  if staged.len > 0 {
-    rows.push(Row { heading: "Staged (" + staged.len.str() + ")", staged: true, entry: HEADING })
-    for r in staged {
-      rows.push(r)
+  var rows = [Row { heading: "Message", entry: MESSAGE }]
+  let n = v.status.entries.len
+  if n > 0 {
+    rows.push(Row { heading: "Changes", entry: HEADING })
+    for i in 0..n {
+      rows.push(Row { heading: "", entry: i })
     }
   }
   v.rows = rows
-  // The same file in the same section, or else the row at the same place.
+  // The same file, or else the row at the same place.
   var found = -1
   for i in 0..rows.len {
     let r = rows[i]
-    if r.entry >= 0 && r.staged == v.keep_staged && v.status.entries[r.entry].path == v.keep_path {
+    if r.entry >= 0 && v.status.entries[r.entry].path == v.keep_path {
       found = i
     }
   }
@@ -315,7 +350,6 @@ fn select_row(mut v: StatusView, by: i64) {
   }
   v.editing = false
   v.keep_path = v.status.entries[r.entry].path
-  v.keep_staged = r.staged
   if changed || by == 0 {
     load_diff(mut v)
   }
@@ -328,7 +362,7 @@ fn load_diff(mut v: StatusView) {
   }
   v.diff_job = Option.None
   let r = v.rows[v.selected]
-  match git.start_file_diff(v.repo, v.status.entries[r.entry], r.staged) {
+  match git.start_file_diff(v.repo, v.status, v.status.entries[r.entry]) {
     Result.Ok(j) => v.diff_job = Option.Some(j)
     Result.Err(e) => v.message = "cannot run git: " + e.message
   }
@@ -353,40 +387,69 @@ fn show_hunk(mut v: StatusView) {
   v.scroll = clamp(v.file.hunks()[v.hunk] - 2, 0, v.lines.len)
 }
 
-// ---- actions ----
+// ---- leaving changes out ----
 
-fn act(mut v: StatusView, result: Result[(), String]) {
-  match result {
-    Result.Ok(_) => v.message = ""
-    Result.Err(e) => v.message = e
+// Whether changes can be left out: not when a merge or rebase has stopped,
+// as its commit takes them all.
+fn can_leave_out(mut v: StatusView): bool {
+  if v.op != git.Operation.Nothing {
+    v.message = "The " + v.op.operation_name() + " commits every change"
+    return false
   }
-  reload(mut v)
+  return true
 }
 
-// Stages the selected file's changes, or unstages them in the staged
-// section.
-fn toggle_file(mut v: StatusView) {
-  let Option.Some(e) = selected_entry(v) else { return }
-  let staged = v.rows[v.selected].staged
-  // Stay at this place in the list, so that files can be staged one after
-  // another.
-  v.keep_path = ""
-  act(mut v, if staged { git.unstage_file(v.repo, e) } else { git.stage_file(v.repo, e) })
+// Whether the selected file's hunks can be left out one by one: a changed
+// text file with more than one. A new, deleted or renamed file goes whole.
+fn parts_allowed(v: StatusView): bool {
+  let Option.Some(e) = selected_entry(v) else { return false }
+  return e.kind == git.EntryKind.Changed && v.has_file && v.file.status == git.FileStatus.Modified && hunk_count(v) > 1
 }
 
-// Stages or unstages the selected hunk. A new, deleted or untracked file is
-// staged whole, since its hunk cannot be applied alone.
-fn toggle_hunk(mut v: StatusView) {
+// Leaves out the selected file, or puts it back.
+fn toggle_selected_file(mut v: StatusView) {
   let Option.Some(e) = selected_entry(v) else { return }
-  let staged = v.rows[v.selected].staged
-  let whole = e.kind != git.EntryKind.Changed || v.file.status != git.FileStatus.Modified || hunk_count(v) <= 1
-  if whole {
-    v.keep_path = ""
-    v.in_diff = false
-    act(mut v, if staged { git.unstage_file(v.repo, e) } else { git.stage_file(v.repo, e) })
+  if !can_leave_out(mut v) {
     return
   }
-  act(mut v, git.apply_hunk(v.repo, v.file, v.file.hunks()[v.hunk], staged))
+  // A file partly left out goes back whole.
+  if inclusion(v.sel, e.path) == Inclusion.Part {
+    forget_hunks(mut v.sel, e.path)
+  } else {
+    toggle_file(mut v.sel, e.path)
+  }
+  save_selection(mut v)
+}
+
+// Leaves out the selected hunk, or puts it back.
+fn toggle_selected_hunk(mut v: StatusView) {
+  let Option.Some(e) = selected_entry(v) else { return }
+  if !can_leave_out(mut v) {
+    return
+  }
+  if !parts_allowed(v) {
+    toggle_file(mut v.sel, e.path)
+  } else {
+    let keys = v.file.hunk_keys()
+    toggle_hunk(mut v.sel, e.path, keys[v.hunk], keys)
+  }
+  save_selection(mut v)
+}
+
+fn set_all(mut v: StatusView, include: bool) {
+  if !can_leave_out(mut v) {
+    return
+  }
+  if include {
+    include_all(mut v.sel)
+  } else {
+    var paths: Vec[String] = []
+    for e in v.status.entries {
+      paths.push(e.path)
+    }
+    leave_out_all(mut v.sel, paths)
+  }
+  save_selection(mut v)
 }
 
 fn status_key(mut v: StatusView, k: KeyEvent, page: i64): Action {
@@ -395,7 +458,7 @@ fn status_key(mut v: StatusView, k: KeyEvent, page: i64): Action {
     return Action.Nothing
   }
   match k.key {
-    Key.Char('c') => return commit(v)
+    Key.Char('c') => return commit(mut v)
     Key.Char('m') => edit_message(mut v)
     Key.Char('C') if v.op != git.Operation.Nothing => return Action.Run(git.continue_args(v.op))
     Key.Char('A') if v.op != git.Operation.Nothing => {
@@ -417,9 +480,9 @@ fn list_key(mut v: StatusView, k: KeyEvent): Action {
     Key.Char('j') | Key.Down => select_row(mut v, 1)
     Key.Char('k') | Key.Up => select_row(mut v, -1)
     Key.Char(' ') | Key.Enter | Key.Tab | Key.Char('l') | Key.Right if on_message(v) => v.editing = true
-    Key.Char(' ') | Key.Enter => toggle_file(mut v)
-    Key.Char('a') => act(mut v, git.stage_all(v.repo))
-    Key.Char('u') => act(mut v, git.unstage_all(v.repo))
+    Key.Char(' ') | Key.Enter => toggle_selected_file(mut v)
+    Key.Char('a') => set_all(mut v, true)
+    Key.Char('u') => set_all(mut v, false)
     Key.Tab | Key.Char('l') | Key.Right => {
       if hunk_count(v) > 0 {
         v.in_diff = true
@@ -443,7 +506,7 @@ fn diff_key(mut v: StatusView, k: KeyEvent): Action {
       v.hunk = clamp(v.hunk - 1, 0, hunk_count(v) - 1)
       show_hunk(mut v)
     }
-    Key.Char(' ') | Key.Enter => toggle_hunk(mut v)
+    Key.Char(' ') | Key.Enter => toggle_selected_hunk(mut v)
     _ => {}
   }
   return Action.Nothing
@@ -469,6 +532,10 @@ fn status_mouse(mut v: StatusView, kind: MouseKind, x: i64, y: i64, list_w: i64,
       if x < list_w && y >= 1 && y - 1 < v.rows.len && v.rows[y - 1].entry != HEADING {
         v.in_diff = false
         select_row(mut v, y - 1 - v.selected)
+        // A click on the box leaves the file out or puts it back.
+        if x <= 4 && v.rows[v.selected].entry >= 0 {
+          toggle_selected_file(mut v)
+        }
       } else if x > list_w && on_message(v) {
         v.editing = true
       }
@@ -529,7 +596,10 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
       b.put(lw + 2, 1, w, "Binary file", fg(DIM))
     }
     let hunk_at = if v.in_diff && hunk_count(v) > 0 { v.file.hunks()[v.hunk] } else { -1 }
+    let path = v.file.path()
+    let marks = v.op == git.Operation.Nothing
     var in_hunk = false
+    var out = false
     for i in 0..v.scroll + body_h {
       if i >= v.lines.len {
         break
@@ -537,6 +607,7 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
       let l = v.lines[i]
       if l.kind == git.LineKind.Hunk {
         in_hunk = i == hunk_at
+        out = marks && hunk_left_out(v.sel, path, v.file.hunk_key(i))
       }
       if i < v.scroll {
         continue
@@ -545,6 +616,11 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
       draw_line(mut b, l, lw + 1, y)
       if in_hunk {
         b.put(lw + 1, y, lw + 2, "▌", fg(TAG))
+      } else if out {
+        b.put(lw + 1, y, lw + 2, "╎", fg(DIM))
+      }
+      if out && l.kind == git.LineKind.Hunk {
+        b.put(lw + 3 + term.text_width(l.text), y, w, "left out", with_bold(fg(DIM)))
       }
     }
   }
@@ -557,9 +633,11 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
   } else if on_message(v) {
     b.put(1, h - 1, w, "enter write · c commit · esc back", with_bg(fg(DIM), BAR))
   } else if v.in_diff {
-    b.put(1, h - 1, w, "space stage/unstage hunk · j/k hunk · tab files · c commit", with_bg(fg(DIM), BAR))
+    b.put(1, h - 1, w, "space leave out/put back hunk · j/k hunk · tab files · c commit", with_bg(fg(DIM), BAR))
+  } else if v.op != git.Operation.Nothing {
+    b.put(1, h - 1, w, "tab hunks · m message · c commit all · esc back", with_bg(fg(DIM), BAR))
   } else {
-    b.put(1, h - 1, w, "space stage/unstage · a stage all · u unstage all · tab hunks · m message · c commit · esc back", with_bg(fg(DIM), BAR))
+    b.put(1, h - 1, w, "space leave out/put back · a all in · u all out · tab hunks · m message · c commit · esc back", with_bg(fg(DIM), BAR))
   }
 }
 
@@ -567,7 +645,7 @@ fn draw_status_row(mut b: term.Buffer, v: StatusView, row: i64, lw: i64) {
   let y = row + 1
   let r = v.rows[row]
   if r.entry == HEADING {
-    b.put(1, y, lw, r.heading, with_bold(fg(DIM)))
+    b.put(1, y, lw, heading(v), with_bold(fg(DIM)))
     return
   }
   var base = fg(TEXT)
@@ -581,13 +659,40 @@ fn draw_status_row(mut b: term.Buffer, v: StatusView, row: i64, lw: i64) {
     return
   }
   let e = v.status.entries[r.entry]
-  let letter = if e.kind == git.EntryKind.Untracked { '?' } else if r.staged { e.staged } else { e.unstaged }
-  b.put(2, y, 3, term.char_str(letter as u32), with_fg(base, letter_colour(letter)))
+  var x = 1
+  let inc = inclusion(v.sel, e.path)
+  if v.op == git.Operation.Nothing {
+    let mark = match inc {
+      Inclusion.Whole => "[x]"
+      Inclusion.Part => "[-]"
+      Inclusion.LeftOut => "[ ]"
+    }
+    b.put(x, y, lw, mark, with_fg(base, if inc == Inclusion.LeftOut { DIM } else { TEXT }))
+    x += 4
+  }
+  let letter = e.letter()
+  b.put(x, y, x + 1, term.char_str(letter as u32), with_fg(base, letter_colour(letter)))
   var path = e.path
-  if e.kind == git.EntryKind.Renamed && r.staged {
+  if e.kind == git.EntryKind.Renamed {
     path = e.orig_path + " → " + e.path
   }
-  b.put(4, y, lw, short_path(path, lw - 5), base)
+  let left_out = inc == Inclusion.LeftOut && v.op == git.Operation.Nothing
+  b.put(x + 2, y, lw, short_path(path, lw - x - 3), if left_out { with_fg(base, DIM) } else { base })
+}
+
+// "Changes", with how many files the commit takes when some are left out.
+fn heading(v: StatusView): String {
+  let n = v.status.entries.len
+  if v.op != git.Operation.Nothing {
+    return "Changes (" + n.str() + ")"
+  }
+  var taken: i64 = 0
+  for e in v.status.entries {
+    if inclusion(v.sel, e.path) != Inclusion.LeftOut {
+      taken += 1
+    }
+  }
+  return if taken == n { "Changes (" + n.str() + ")" } else { "Changes (" + taken.str() + " of " + n.str() + ")" }
 }
 
 fn letter_colour(c: u8): Color {
@@ -604,7 +709,7 @@ fn letter_colour(c: u8): Color {
 fn draw_message(mut b: term.Buffer, v: StatusView, x0: i64, body_h: i64) {
   let w = b.width
   if v.msg.text.len == 0 && !v.editing {
-    b.put(x0, 1, w, "enter to write a message, or c to commit with $EDITOR", fg(DIM))
+    b.put(x0, 1, w, "enter to write a message", fg(DIM))
     return
   }
   let lines = v.msg.text.split("\n")

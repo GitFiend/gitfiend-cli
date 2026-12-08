@@ -262,3 +262,30 @@ pub fn hunk_patch(f: FileDiff, at: i64): String {
   }
   return out
 }
+
+// What a hunk changes: its added and removed lines, without the line
+// numbers or context, so that it is known again after other changes to the
+// file move it or change what is around it.
+pub fn hunk_key(f: FileDiff, at: i64): String {
+  var out = ""
+  var i = at + 1
+  while i < f.lines.len && f.lines[i].kind != LineKind.Hunk {
+    let l = f.lines[i]
+    match l.kind {
+      LineKind.Added => out += "+" + l.text + "\n"
+      LineKind.Removed => out += "-" + l.text + "\n"
+      _ => {}
+    }
+    i += 1
+  }
+  return out
+}
+
+// The keys of a file's hunks, in order.
+pub fn hunk_keys(f: FileDiff): Vec[String] {
+  var out: Vec[String] = []
+  for at in f.hunks() {
+    out.push(f.hunk_key(at))
+  }
+  return out
+}

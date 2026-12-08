@@ -22,7 +22,7 @@ gix would need a Rust shim, which tests little of Pithy. The git command line fi
   - `git log --format=%H%x00%P%x00...` gives the commits and can stream, so the first screen appears before the log finishes.
 - **Parsing NUL-separated bytes** is the kind of code Pithy should be good at.
 - **Actions hand the terminal to git.** For fetch, push, rebase and commit, the TUI suspends, runs `git`, and resumes. Git handles credential prompts, `$EDITOR` and hooks, so nothing like gitfiend3's `credentials.rs` (962 lines) is needed.
-- **Hunk staging** writes a patch and runs `git apply --cached`.
+- **Committing part of the changes** writes a patch of each hunk to take and runs `git apply --cached`. As in gitfiend3, every change is in the next commit unless it is left out, and the index is only set to match when committing.
 
 If refresh is too slow on large repositories, bind libgit2 for those queries only. It has callback-free paths for what we need: `git_revwalk` for history, `git_status_list_new` for status, and `git_patch_from_diff` with `git_patch_get_hunk` and `git_patch_get_line_in_hunk` for diffs.
 
@@ -87,6 +87,6 @@ One module, with packages:
    - [x] A test runner in Pithy (`pithy test`, `@test`, `assert`, `assert_eq`), and tests for `term`: `pithy test term`.
 3. [x] Process spawning and `from_utf8` in Pithy's std; a streaming `git log` list with a commit graph in box-drawing characters, ported from gitfiend3.
 4. [x] Commit diff view with the Stage A highlighter.
-5. [x] Status view: stage and unstage files and hunks; commit through `$EDITOR`.
+5. [x] Status view: leave out files and hunks from the next commit, which takes everything else; commit through `$EDITOR`.
 6. [x] Branches and refs; fetch, push and rebase by handing the terminal to git.
 7. [ ] Measure. Bind libgit2 for slow queries, or add tree-sitter, only where clearly needed.
