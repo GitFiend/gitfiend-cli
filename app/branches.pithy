@@ -232,7 +232,7 @@ fn branches_mouse(mut v: BranchesView, kind: MouseKind, y: i64) {
 
 // ---- drawing ----
 
-fn draw_branches(mut b: term.Buffer, mut v: BranchesView) {
+fn draw_branches(mut b: term.Buffer, mut v: BranchesView, s: git.Status) {
   b.clear()
   let w = b.width
   let h = b.height
@@ -264,7 +264,8 @@ fn draw_branches(mut b: term.Buffer, mut v: BranchesView) {
     draw_branch_row(mut b, v, i, row + 1)
   }
   b.fill(0, h - 1, w, 1, bar)
-  b.put(1, h - 1, w, "enter checkout · n new · d delete · m merge · r rebase onto · o show · f fetch · p pull · P push · esc back", with_bg(fg(DIM), BAR))
+  let rest = ["enter checkout", "n new", "d delete", "m merge", "r rebase onto", "o show"]
+  draw_hints(mut b, h - 1, remote_hints(s, rest, "esc back"))
 }
 
 fn draw_branch_row(mut b: term.Buffer, v: BranchesView, i: i64, y: i64) {

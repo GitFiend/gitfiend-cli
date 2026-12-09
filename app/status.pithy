@@ -558,7 +558,7 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
   b.fill(0, 0, w, 1, bar)
   var x = b.put(1, 0, w, "Changes", with_bold(bar))
   let s = v.status
-  x = draw_branch_sync(mut b, x + 2, s)
+  x = draw_parts(mut b, x + 2, branch_sync(s))
   if v.op != git.Operation.Nothing {
     b.put(x + 2, 0, w, v.op.operation_name() + " stopped · C continue · A abort", with_bold(with_bg(fg(TAG), BAR)))
   }

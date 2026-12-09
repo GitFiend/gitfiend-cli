@@ -159,7 +159,7 @@ pub fn run(repo: String): i32 {
     } else if app.view.open {
       draw_view(mut t.frame, app.view)
     } else if app.branches.open {
-      draw_branches(mut t.frame, mut app.branches)
+      draw_branches(mut t.frame, mut app.branches, app.changes)
     } else {
       draw(mut t.frame, mut app)
     }
@@ -829,16 +829,25 @@ fn draw(mut b: term.Buffer, mut app: App) {
 
   let bar = with_bg(fg(TEXT), BAR)
   b.fill(0, 0, w, 1, bar)
+  // On a narrow terminal the branch and what there is to push or pull come
+  // first: the repo's path is left out to make room for them, then the count.
   var x = b.put(1, 0, w, "gitfiend", with_bold(bar))
-  x = b.put(x + 2, 0, w, app.repo, with_bg(fg(DIM), BAR))
-  if app.changes_loaded {
-    draw_branch_sync(mut b, x + 2, app.changes)
+  let sync: Vec[BarPart] = if app.changes_loaded { branch_sync(app.changes) } else { [] }
+  let sync_w = if sync.len > 0 { parts_width(sync) + 2 } else { 0 }
+  if x + 2 + term.text_width(app.repo) + sync_w < w {
+    x = b.put(x + 2, 0, w, app.repo, with_bg(fg(DIM), BAR))
+  }
+  if sync.len > 0 {
+    x = draw_parts(mut b, x + 2, sync)
   }
   var count = app.commits.len.str() + " commits"
   if app.job != Option.None {
     count += ", loading…"
   }
-  b.put(w - term.text_width(count) - 1, 0, w, count, with_bg(fg(DIM), BAR))
+  let count_x = w - term.text_width(count) - 1
+  if count_x >= x + 2 {
+    b.put(count_x, 0, w, count, with_bg(fg(DIM), BAR))
+  }
 
   let graph_w = if app.graph.width < GRAPH_MAX { app.graph.width } else { GRAPH_MAX }
   for row in 0..list_h {
@@ -857,28 +866,98 @@ fn draw(mut b: term.Buffer, mut app: App) {
   if app.error.len > 0 {
     b.put(1, h - 1, w, app.error, with_bg(fg(ERROR), BAR))
   } else {
-    b.put(1, h - 1, w, "enter open · s changes · b branches · n branch · i rebase -i · f fetch · p pull · P push · q quit", with_bg(fg(DIM), BAR))
+    let rest = ["enter open", "s changes", "b branches", "n branch", "i rebase -i"]
+    draw_hints(mut b, h - 1, remote_hints(app.changes, rest, "q quit"))
   }
 }
 
+// The keys `remote_key` handles, around the view's own `rest` and `last`:
+// push or pull first when there is something to push or pull, so that it
+// stays in view on a narrow terminal, otherwise after `rest`.
+fn remote_hints(s: git.Status, rest: Vec[String], last: String): Vec[String] {
+  let push = s.ahead > 0 || (s.branch.len > 0 && s.upstream.len == 0)
+  let pull = s.behind > 0
+  var hints: Vec[String] = []
+  if push {
+    hints.push("P push")
+  }
+  if pull {
+    hints.push("p pull")
+  }
+  for h in rest {
+    hints.push(h)
+  }
+  hints.push("f fetch")
+  if !pull {
+    hints.push("p pull")
+  }
+  if !push {
+    hints.push("P push")
+  }
+  hints.push(last)
+  return hints
+}
+
+// Key hints on the bottom bar's row `y`, in order, as many whole ones as fit.
+fn draw_hints(mut b: term.Buffer, y: i64, hints: Vec[String]) {
+  let style = with_bg(fg(DIM), BAR)
+  var x: i64 = 1
+  for h in hints {
+    let text = if x > 1 { " · " + h } else { h }
+    if x + term.text_width(text) > b.width - 1 {
+      break
+    }
+    x = b.put(x, y, b.width, text, style)
+  }
+}
+
+// A piece of text in the top bar, and its style.
+struct BarPart {
+  text: String
+  style: Style
+}
+
 // The branch `HEAD` is on, its upstream, and how many commits there are to
-// push (↑) and to pull (↓), on the top bar from `x`. Returns where it ends.
-fn draw_branch_sync(mut b: term.Buffer, x: i64, s: git.Status): i64 {
-  let w = b.width
-  let on = if s.branch.len > 0 { "on " + s.branch } else { "HEAD detached" }
-  var at = b.put(x, 0, w, on, with_bg(fg(BRANCH), BAR))
+// push (↑) and to pull (↓), as the parts of the top bar that show them.
+fn branch_sync(s: git.Status): Vec[BarPart] {
+  let dim = with_bg(fg(DIM), BAR)
   if s.branch.len == 0 {
-    return at
+    return [BarPart { text: "HEAD detached", style: with_bg(fg(BRANCH), BAR) }]
   }
+  var parts = [BarPart { text: "on " + s.branch, style: with_bg(fg(BRANCH), BAR) }]
   if s.upstream.len == 0 {
-    return b.put(at + 1, 0, w, "not pushed", with_bg(fg(DIM), BAR))
+    parts.push(BarPart { text: "not pushed", style: dim })
+    return parts
   }
-  at = b.put(at + 1, 0, w, s.upstream, with_bg(fg(DIM), BAR))
+  parts.push(BarPart { text: s.upstream, style: dim })
+  let count = with_bold(with_bg(fg(TAG), BAR))
   if s.ahead > 0 {
-    at = b.put(at + 1, 0, w, "↑" + s.ahead.str(), with_bold(with_bg(fg(TAG), BAR)))
+    parts.push(BarPart { text: "↑" + s.ahead.str(), style: count })
   }
   if s.behind > 0 {
-    at = b.put(at + 1, 0, w, "↓" + s.behind.str(), with_bold(with_bg(fg(TAG), BAR)))
+    parts.push(BarPart { text: "↓" + s.behind.str(), style: count })
+  }
+  return parts
+}
+
+// How wide `draw_parts` draws the parts.
+fn parts_width(parts: Vec[BarPart]): i64 {
+  var n: i64 = 0
+  for p in parts {
+    if n > 0 {
+      n += 1
+    }
+    n += term.text_width(p.text)
+  }
+  return n
+}
+
+// Draws the parts on the top bar from `x`, a space apart. Returns where they
+// end.
+fn draw_parts(mut b: term.Buffer, x: i64, parts: Vec[BarPart]): i64 {
+  var at = x - 1
+  for p in parts {
+    at = b.put(at + 1, 0, b.width, p.text, p.style)
   }
   return at
 }
