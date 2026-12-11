@@ -1,3 +1,5 @@
+import "gitfiend/term" { Key }
+
 @test fn ages() {
   let now: i64 = 1000000000
   assert_eq(ago_from(now - 5, now), "now")
@@ -30,4 +32,29 @@
   assert_eq(number(0), "    ")
   assert_eq(number(7), "   7")
   assert_eq(number(12345), "12345")
+}
+
+@test fn hints_that_fit_leave_room_for_the_menu_button() {
+  let hints = [hint("a", "one", Key.Char('a')), hint("b", "two", Key.Char('b')), hint("c", "three", Key.Char('c'))]
+  // "a one" from 1 to 6, " · " to 9, "b two" to 14, " · " to 17, "c three" to 24.
+  assert_eq(place_hints(hints, 40), [1, 9, 17])
+  // The button takes the last three columns and a space before them.
+  assert_eq(place_hints(hints, 28), [1, 9, 17])
+  assert_eq(place_hints(hints, 27), [1, 9])
+  assert_eq(place_hints(hints, 5), [])
+}
+
+@test fn a_tap_on_a_hint_sends_its_key() {
+  var b = term.buffer(40, 5)
+  draw_bar(mut b, "", DIM, [hint("a", "one", Key.Char('a')), info("j/k", "move")])
+  let Option.Some(t) = b.target_at(3, 4) else { assert(false) }
+  assert(t.key.key == Key.Char('a'))
+  // A reminder has no key.
+  assert(b.target_at(10, 4).is_none())
+  let Option.Some(m) = b.target_at(38, 4) else { assert(false) }
+  assert(m.key.key == MENU_KEY)
+  // Text in place of the hints leaves only the button.
+  draw_bar(mut b, "an error", ERROR, [hint("a", "one", Key.Char('a'))])
+  assert(b.target_at(3, 4).is_none())
+  assert(b.targets.len == 1)
 }

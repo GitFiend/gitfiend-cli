@@ -263,9 +263,19 @@ fn draw_branches(mut b: term.Buffer, mut v: BranchesView, s: git.Status) {
     }
     draw_branch_row(mut b, v, i, row + 1)
   }
-  b.fill(0, h - 1, w, 1, bar)
-  let rest = ["enter checkout", "n new", "d delete", "m merge", "r rebase onto", "o show"]
-  draw_hints(mut b, h - 1, remote_hints(s, rest, "esc back"))
+  draw_bar(mut b, "", DIM, branches_hints(s))
+}
+
+fn branches_hints(s: git.Status): Vec[Hint] {
+  let rest = [
+    hint("enter", "checkout", Key.Enter),
+    hint("n", "new", Key.Char('n')),
+    hint("d", "delete", Key.Char('d')),
+    hint("m", "merge", Key.Char('m')),
+    hint("r", "rebase onto", Key.Char('r')),
+    hint("o", "show", Key.Char('o')),
+  ]
+  return remote_hints(s, rest, hint("esc", "back", Key.Esc))
 }
 
 fn draw_branch_row(mut b: term.Buffer, v: BranchesView, i: i64, y: i64) {

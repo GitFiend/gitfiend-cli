@@ -270,14 +270,21 @@ fn draw_view(mut b: term.Buffer, v: CommitView) {
     }
   }
 
-  b.fill(0, h - 1, w, 1, bar)
-  if v.error.len > 0 {
-    b.put(1, h - 1, w, v.error, with_bg(fg(ERROR), BAR))
-  } else if v.job != Option.None {
-    b.put(1, h - 1, w, "loading…", with_bg(fg(DIM), BAR))
-  } else {
-    b.put(1, h - 1, w, "j/k file · space/b page · J/K line · esc back", with_bg(fg(DIM), BAR))
-  }
+  let text = if v.error.len > 0 { v.error } else if v.job != Option.None { "loading…" } else { "" }
+  draw_bar(mut b, text, if v.error.len > 0 { ERROR } else { DIM }, view_hints(v))
+}
+
+fn view_hints(v: CommitView): Vec[Hint] {
+  return [
+    info("j/k", "file"),
+    info("space/b", "page"),
+    info("J/K", "line"),
+    menu_only("j", "next file", Key.Char('j')),
+    menu_only("k", "previous file", Key.Char('k')),
+    menu_only("space", "next page", Key.Char(' ')),
+    menu_only("b", "previous page", Key.Char('b')),
+    hint("esc", "back", Key.Esc),
+  ]
 }
 
 fn draw_files(mut b: term.Buffer, v: CommitView, lw: i64, body_h: i64) {

@@ -85,3 +85,20 @@ fn drawn(prev: Buffer, next: Buffer): String {
   next.put(0, 0, 4, "日x", PLAIN)
   assert_eq(drawn(prev, next), "\x1b[?2026h\x1b[1;1H\x1b[0m日x\x1b[0m\x1b[?2026l")
 }
+
+@test fn targets_are_found_and_covered() {
+  var b = buffer(10, 3)
+  b.target(0, 2, 4, 1, Key.Char('a'))
+  b.target(2, 2, 4, 1, Key.Char('b'))
+  let Option.Some(t) = b.target_at(3, 2) else { assert(false) }
+  assert(t.key.key == Key.Char('b'))
+  let Option.Some(u) = b.target_at(1, 2) else { assert(false) }
+  assert(u.key.key == Key.Char('a'))
+  assert(b.target_at(7, 2) == Option.None)
+  assert(b.target_at(1, 1) == Option.None)
+  // A fill over part of one drops it, and leaves the other.
+  b.fill(5, 0, 5, 3, PLAIN)
+  assert(b.targets.len == 1)
+  b.clear()
+  assert(b.targets.len == 0)
+}

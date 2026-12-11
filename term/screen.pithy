@@ -69,16 +69,56 @@ pub struct Buffer {
   pub width: i64
   pub height: i64
   cells: Vec[Cell]
+  // The parts of the screen a click or a tap acts on, in the order drawn.
+  pub targets: Vec[Target]
+}
+
+// A rectangle of the screen that stands for a key: a click on it does what
+// the key does.
+pub struct Target {
+  pub x: i64
+  pub y: i64
+  pub w: i64
+  pub h: i64
+  pub key: KeyEvent
 }
 
 pub fn buffer(width: i64, height: i64): Buffer {
-  return Buffer { width: width, height: height, cells: [BLANK; width * height] }
+  return Buffer { width: width, height: height, cells: [BLANK; width * height], targets: [] }
 }
 
-// Fills the buffer with blank cells.
+// Fills the buffer with blank cells, and forgets its targets.
 pub fn clear(mut b: Buffer) {
   for mut c in b.cells {
     c = BLANK
+  }
+  b.targets = []
+}
+
+// Makes a rectangle a target for a key, with no modifiers.
+pub fn target(mut b: Buffer, x: i64, y: i64, w: i64, h: i64, k: Key) {
+  b.targets.push(Target { x: x, y: y, w: w, h: h, key: KeyEvent { key: k, ctrl: false, alt: false, shift: false } })
+}
+
+// The key of the target at a cell, the one drawn last when they overlap.
+pub fn target_at(b: Buffer, x: i64, y: i64): Option[Target] {
+  var i = b.targets.len
+  while i > 0 {
+    i -= 1
+    let t = b.targets[i]
+    if x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + t.h {
+      return Option.Some(t)
+    }
+  }
+  return Option.None
+}
+
+// Gives a rectangle's cells a background, keeping what they show.
+pub fn shade(mut b: Buffer, x: i64, y: i64, w: i64, h: i64, bg: Color) {
+  for row in max(y, 0)..min(y + h, b.height) {
+    for col in max(x, 0)..min(x + w, b.width) {
+      b.cells[row * b.width + col].style.bg = bg
+    }
   }
 }
 
@@ -87,8 +127,10 @@ pub fn cell(b: Buffer, x: i64, y: i64): Cell {
 }
 
 // Fills a rectangle with spaces in a style. Parts outside the buffer are
-// left out.
+// left out. Targets it covers any part of are dropped, since what they
+// showed is gone.
 pub fn fill(mut b: Buffer, x: i64, y: i64, w: i64, h: i64, style: Style) {
+  b.targets.retain(fn(t) { return t.x >= x + w || t.x + t.w <= x || t.y >= y + h || t.y + t.h <= y })
   let x0 = max(x, 0)
   let y0 = max(y, 0)
   let x1 = min(x + w, b.width)

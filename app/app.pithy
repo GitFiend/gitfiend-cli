@@ -99,6 +99,22 @@ struct App {
   selected: i64
   top: i64
   running: bool
+  // Whether the menu is open, the item selected in it, and the first shown
+  // when they do not all fit.
+  menu: bool
+  menu_at: i64
+  menu_top: i64
+  // The target pressed and not let go of yet.
+  pressed: Option[term.Target]
+  // Whether the terminal has sent a press, so it sends clicks and taps.
+  // Until it has, a swipe that starts on a target does what it stands for:
+  // some terminals on phones and tablets send swipes as scrolling, and do
+  // not send taps.
+  clicks: bool
+  // When the last scroll came, to tell one swipe from the next, and
+  // whether the swipe going on started on a target and is used up.
+  last_scroll: i64
+  flicked: bool
 }
 
 // Runs the application on the repository at `repo`. Returns the exit status.
@@ -137,6 +153,13 @@ pub fn run(repo: String): i32 {
     selected: 0,
     top: 0,
     running: true,
+    menu: false,
+    menu_at: 0,
+    menu_top: 0,
+    pressed: Option.None,
+    clicks: false,
+    last_scroll: 0,
+    flicked: false,
   }
   match git.start_log(repo, MAX_COMMITS) {
     Result.Ok(j) => app.job = Option.Some(j)
@@ -164,9 +187,16 @@ pub fn run(repo: String): i32 {
       draw(mut t.frame, mut app)
     }
     draw_bottom(mut t.frame, app)
+    if app.menu {
+      draw_menu(mut t.frame, mut app)
+    }
+    if let Option.Some(p) = app.pressed {
+      t.frame.shade(p.x, p.y, p.w, p.h, PRESSED)
+    }
     t.present()
     let Option.Some(e) = t.wait(watched(app), -1) else { continue }
-    handle(mut app, e, t.frame.height - 2)
+    let Option.Some(ev) = pointer(mut app, t.frame, e) else { continue }
+    handle(mut app, ev, t.frame.height - 2)
     if app.run_next.len > 0 {
       let args = app.run_next
       let committing = app.committing
@@ -233,6 +263,14 @@ fn handle(mut app: App, e: Event, page: i64) {
         ask_key(mut app, k)
         return
       }
+      if app.menu {
+        if menu_key(mut app, k, page) {
+          return
+        }
+      } else if k.key == MENU_KEY || (k.key == Key.Char('?') && !typing(app)) {
+        open_menu(mut app)
+        return
+      }
     }
     Event.Paste(text) => {
       if app.ask != Option.None {
@@ -246,7 +284,11 @@ fn handle(mut app: App, e: Event, page: i64) {
   }
   let action = if app.status.open {
     match e {
-      Event.Key(k) => status_key(mut app.status, k, page)
+      Event.Key(k) => {
+        // The message wraps as it is drawn, for up and down.
+        app.status.msg.width = message_width(app_width())
+        status_key(mut app.status, k, page)
+      }
       Event.Mouse(m) => {
         status_mouse(mut app.status, m.kind, m.x, m.y, list_width(app_width()), page)
         Action.Nothing
@@ -281,8 +323,10 @@ fn handle(mut app: App, e: Event, page: i64) {
         if a == Action.Nothing { key(mut app, k, page) } else { a }
       }
       Event.Mouse(m) => {
-        log_mouse(mut app, m.kind, m.y)
-        Action.Nothing
+        match log_mouse(mut app, m.kind, m.y) {
+          Option.Some(k) => key(mut app, KeyEvent { key: k, ctrl: false, alt: false, shift: false }, page)
+          Option.None => Action.Nothing
+        }
       }
       _ => Action.Nothing
     }
@@ -763,22 +807,32 @@ fn rebase_after(app: App, c: git.Commit): Action {
   return Action.Ask(Ask.Run("Rebase the commits after " + short + " interactively", ["rebase", "--interactive", c.id]))
 }
 
-fn log_mouse(mut app: App, kind: MouseKind, y: i64) {
+// Scrolls or selects, or gives a key to act as if pressed.
+fn log_mouse(mut app: App, kind: MouseKind, y: i64): Option[Key] {
   match kind {
     MouseKind.ScrollUp => move(mut app, -3)
     MouseKind.ScrollDown => move(mut app, 3)
     MouseKind.Press(0) => {
       let i = y - 1 + app.top
       if y >= 1 && i >= first_row(app) && i < app.commits.len {
+        // A tap selects a row, and a tap on the selected row opens it.
+        if i == app.selected {
+          return Option.Some(Key.Enter)
+        }
         app.selected = i
       }
     }
     _ => {}
   }
+  return Option.None
 }
 
 fn move(mut app: App, by: i64) {
   app.selected = clamp(app.selected + by, first_row(app), app.commits.len - 1)
+}
+
+fn max(a: i64, b: i64): i64 {
+  return if a > b { a } else { b }
 }
 
 fn clamp(n: i64, lo: i64, hi: i64): i64 {
@@ -862,53 +916,7 @@ fn draw(mut b: term.Buffer, mut app: App) {
     }
   }
 
-  b.fill(0, h - 1, w, 1, bar)
-  if app.error.len > 0 {
-    b.put(1, h - 1, w, app.error, with_bg(fg(ERROR), BAR))
-  } else {
-    let rest = ["enter open", "s changes", "b branches", "n branch", "i rebase -i"]
-    draw_hints(mut b, h - 1, remote_hints(app.changes, rest, "q quit"))
-  }
-}
-
-// The keys `remote_key` handles, around the view's own `rest` and `last`:
-// push or pull first when there is something to push or pull, so that it
-// stays in view on a narrow terminal, otherwise after `rest`.
-fn remote_hints(s: git.Status, rest: Vec[String], last: String): Vec[String] {
-  let push = s.ahead > 0 || (s.branch.len > 0 && s.upstream.len == 0)
-  let pull = s.behind > 0
-  var hints: Vec[String] = []
-  if push {
-    hints.push("P push")
-  }
-  if pull {
-    hints.push("p pull")
-  }
-  for h in rest {
-    hints.push(h)
-  }
-  hints.push("f fetch")
-  if !pull {
-    hints.push("p pull")
-  }
-  if !push {
-    hints.push("P push")
-  }
-  hints.push(last)
-  return hints
-}
-
-// Key hints on the bottom bar's row `y`, in order, as many whole ones as fit.
-fn draw_hints(mut b: term.Buffer, y: i64, hints: Vec[String]) {
-  let style = with_bg(fg(DIM), BAR)
-  var x: i64 = 1
-  for h in hints {
-    let text = if x > 1 { " · " + h } else { h }
-    if x + term.text_width(text) > b.width - 1 {
-      break
-    }
-    x = b.put(x, y, b.width, text, style)
-  }
+  draw_bar(mut b, app.error, ERROR, log_hints(app))
 }
 
 // A piece of text in the top bar, and its style.
@@ -976,13 +984,19 @@ fn draw_bottom(mut b: term.Buffer, app: App) {
           let end = b.put(x + 1, y, w, app.answer, bar)
           b.put(end, y, w, " ", with_bg(fg(TEXT), TEXT))
         }
-        _ => b.put(x + 1, y, w, "y/n", with_bg(fg(DIM), BAR))
+        _ => {
+          let yes = b.put(x + 2, y, w, " yes ", with_bold(with_bg(fg(TEXT), SELECTED)))
+          b.target(x + 2, y, yes - x - 2, 1, Key.Char('y'))
+          let no = b.put(yes + 2, y, w, " no ", with_bg(fg(TEXT), SELECTED))
+          b.target(yes + 2, y, no - yes - 2, 1, Key.Esc)
+        }
       }
     }
     Option.None => {
       if app.notice.len > 0 {
         b.fill(0, y, w, 1, bar)
-        b.put(1, y, w, app.notice, with_bg(fg(if app.notice_error { ERROR } else { BRANCH }), BAR))
+        b.put(1, y, menu_x(w) - 1, app.notice, with_bg(fg(if app.notice_error { ERROR } else { BRANCH }), BAR))
+        draw_menu_button(mut b, y, app.menu)
       }
     }
   }
@@ -1133,4 +1147,381 @@ pub fn ago_from(t: i64, now: i64): String {
 // The width of the terminal, for mouse events, which come without it.
 fn app_width(): i64 {
   return term.size().width
+}
+
+// ---- the bottom bar and the menu ----
+
+// An action of a view: the keys that do it, what it does, and the key a
+// click or a tap on it sends. One that only says what keys do, such as
+// `j/k file`, sends none. Some are only on the bar, as a short reminder,
+// and some only in the menu, where there is room to spell them out.
+struct Hint {
+  keys: String
+  label: String
+  key: Option[Key]
+  bar: bool = true
+  menu: bool = true
+}
+
+fn hint(keys: String, label: String, k: Key): Hint {
+  return Hint { keys: keys, label: label, key: Option.Some(k) }
+}
+
+// A reminder of keys for the bar, spelled out in the menu by other hints.
+fn info(keys: String, label: String): Hint {
+  return Hint { keys: keys, label: label, key: Option.None, menu: false }
+}
+
+// An action spelled out in the menu, left off the bar for room.
+fn menu_only(keys: String, label: String, k: Key): Hint {
+  return Hint { keys: keys, label: label, key: Option.Some(k), bar: false }
+}
+
+// Opens and closes the menu; a tap on the menu's button sends it.
+const MENU_KEY = Key.F(1)
+
+// The actions of the view on screen.
+fn current_hints(app: App): Vec[Hint] {
+  if app.status.open {
+    return status_hints(app.status)
+  }
+  if app.view.open {
+    return view_hints(app.view)
+  }
+  if app.branches.open {
+    return branches_hints(app.changes)
+  }
+  return log_hints(app)
+}
+
+fn log_hints(app: App): Vec[Hint] {
+  let rest = [
+    hint("enter", "open", Key.Enter),
+    hint("s", "changes", Key.Char('s')),
+    hint("b", "branches", Key.Char('b')),
+    hint("n", "branch", Key.Char('n')),
+    hint("i", "rebase -i", Key.Char('i')),
+    menu_only("r", "reload", Key.Char('r')),
+  ]
+  return remote_hints(app.changes, rest, hint("q", "quit", Key.Char('q')))
+}
+
+// The keys `remote_key` handles, around the view's own `rest` and `last`:
+// push or pull first when there is something to push or pull, so that it
+// stays in view on a narrow terminal, otherwise after `rest`.
+fn remote_hints(s: git.Status, rest: Vec[Hint], last: Hint): Vec[Hint] {
+  let push = s.ahead > 0 || (s.branch.len > 0 && s.upstream.len == 0)
+  let pull = s.behind > 0
+  let push_hint = hint("P", "push", Key.Char('P'))
+  let pull_hint = hint("p", "pull", Key.Char('p'))
+  var hints: Vec[Hint] = []
+  if push {
+    hints.push(push_hint)
+  }
+  if pull {
+    hints.push(pull_hint)
+  }
+  for h in rest {
+    hints.push(h)
+  }
+  hints.push(hint("f", "fetch", Key.Char('f')))
+  if !pull {
+    hints.push(pull_hint)
+  }
+  if !push {
+    hints.push(push_hint)
+  }
+  hints.push(last)
+  return hints
+}
+
+fn hint_text(h: Hint): String {
+  return h.keys + " " + h.label
+}
+
+// The column of the menu's button, at the right of the bottom bar.
+fn menu_x(width: i64): i64 {
+  return width - 3
+}
+
+// Where each of the bar's hints that fit goes on a bar `width` wide, in
+// order and a ` · ` apart, before the menu's button. The rest are left out,
+// and are in the menu.
+fn place_hints(hints: Vec[Hint], width: i64): Vec[i64] {
+  var xs: Vec[i64] = []
+  var x: i64 = 1
+  for h in hints {
+    let start = if xs.len > 0 { x + 3 } else { x }
+    let end = start + term.text_width(hint_text(h))
+    if end > menu_x(width) - 1 {
+      break
+    }
+    xs.push(start)
+    x = end
+  }
+  return xs
+}
+
+// The bottom bar: `text` in `colour` when there is any, or else the hints
+// that fit, then the menu's button.
+fn draw_bar(mut b: term.Buffer, text: String, colour: Color, hints: Vec[Hint]) {
+  let y = b.height - 1
+  b.fill(0, y, b.width, 1, with_bg(fg(TEXT), BAR))
+  if text.len > 0 {
+    b.put(1, y, menu_x(b.width) - 1, text, with_bg(fg(colour), BAR))
+  } else {
+    draw_hints(mut b, y, hints)
+  }
+  draw_menu_button(mut b, y, false)
+}
+
+// The hints that fit on the bar on row `y`, each a target for its key, a
+// cell wider each side to be easier to hit.
+fn draw_hints(mut b: term.Buffer, y: i64, hints: Vec[Hint]) {
+  var shown: Vec[Hint] = []
+  for h in hints {
+    if h.bar {
+      shown.push(h)
+    }
+  }
+  let xs = place_hints(shown, b.width)
+  let dim = with_bg(fg(DIM), BAR)
+  for i, x in xs {
+    let h = shown[i]
+    if i > 0 {
+      b.put(x - 3, y, b.width, " · ", dim)
+    }
+    let end = b.put(x, y, b.width, h.keys, with_bg(fg(TEXT), BAR))
+    let stop = b.put(end + 1, y, b.width, h.label, dim)
+    if let Option.Some(k) = h.key {
+      b.target(x - 1, y, stop - x + 2, 1, k)
+    }
+  }
+}
+
+fn draw_menu_button(mut b: term.Buffer, y: i64, open: bool) {
+  let x = menu_x(b.width)
+  if x < 1 {
+    return
+  }
+  let style = with_bold(with_bg(fg(if open { TAG } else { TEXT }), SELECTED))
+  b.put(x, y, b.width, " ≡ ", style)
+  b.target(x, y, 3, 1, MENU_KEY)
+}
+
+// The hints the menu lists.
+fn menu_items(app: App): Vec[Hint] {
+  var items: Vec[Hint] = []
+  for h in current_hints(app) {
+    if h.menu {
+      items.push(h)
+    }
+  }
+  return items
+}
+
+fn typing(app: App): bool {
+  return app.status.open && app.status.editing
+}
+
+fn open_menu(mut app: App) {
+  app.menu = true
+  app.menu_at = -1
+  app.menu_top = 0
+  menu_move(mut app, menu_items(app), 1)
+}
+
+// Moves the menu's selection by one item, past those with no key.
+fn menu_move(mut app: App, items: Vec[Hint], by: i64) {
+  var i = app.menu_at + by
+  while i >= 0 && i < items.len {
+    if items[i].key != Option.None {
+      app.menu_at = i
+      return
+    }
+    i += by
+  }
+}
+
+// A key while the menu is open: moving in it, doing the item selected, or
+// closing it. Any other key closes it and does what it does in the view,
+// and returns false.
+fn menu_key(mut app: App, k: KeyEvent, page: i64): bool {
+  let items = menu_items(app)
+  match k.key {
+    Key.Esc | Key.Char('?') | Key.Char('q') | Key.F(1) => app.menu = false
+    Key.Char('j') | Key.Down => menu_move(mut app, items, 1)
+    Key.Char('k') | Key.Up => menu_move(mut app, items, -1)
+    Key.Enter => {
+      app.menu = false
+      if app.menu_at >= 0 && app.menu_at < items.len {
+        if let Option.Some(key) = items[app.menu_at].key {
+          handle(mut app, Event.Key(KeyEvent { key: key, ctrl: false, alt: false, shift: false }), page)
+        }
+      }
+    }
+    _ => {
+      app.menu = false
+      return false
+    }
+  }
+  return true
+}
+
+// Clicks and taps on targets. Pressing one marks it, and letting go on it
+// sends its key, so that a finger that slides off, or that scrolls, does
+// nothing. While the menu is open, a press anywhere else closes it. A press
+// on a bar that misses its targets does nothing. Returns the event left for
+// the view, if any.
+fn pointer(mut app: App, b: term.Buffer, e: Event): Option[Event] {
+  let Event.Mouse(m) = e else { return Option.Some(e) }
+  let at = b.target_at(m.x, m.y)
+  match m.kind {
+    MouseKind.Press(0) => {
+      app.clicks = true
+      app.pressed = at
+      if at != Option.None {
+        return Option.None
+      }
+      if app.menu {
+        app.menu = false
+        return Option.None
+      }
+      if m.y == 0 || m.y == b.height - 1 {
+        return Option.None
+      }
+    }
+    MouseKind.Drag(0) => {
+      if app.pressed != Option.None {
+        if at != app.pressed {
+          app.pressed = Option.None
+        }
+        return Option.None
+      }
+    }
+    // Any button: some terminals do not say which was let go of.
+    MouseKind.Release(_) => {
+      let Option.Some(p) = app.pressed else { return Option.Some(e) }
+      app.pressed = Option.None
+      if at == Option.Some(p) {
+        return tap(mut app, p.key)
+      }
+      return Option.None
+    }
+    MouseKind.ScrollUp | MouseKind.ScrollDown => {
+      let now = time.monotonic_ns()
+      let starts = now - app.last_scroll > SWIPE_GAP_NS
+      app.last_scroll = now
+      if starts && !app.clicks {
+        app.flicked = at != Option.None
+        if let Option.Some(t) = at {
+          return tap(mut app, t.key)
+        }
+        // A swipe that misses the menu closes it, as a tap would.
+        if app.menu {
+          app.menu = false
+          app.flicked = true
+          return Option.None
+        }
+      }
+      if app.flicked {
+        return Option.None
+      }
+      if app.menu {
+        menu_move(mut app, menu_items(app), if m.kind == MouseKind.ScrollUp { -1 } else { 1 })
+        return Option.None
+      }
+    }
+    _ => {}
+  }
+  if app.menu {
+    return Option.None
+  }
+  return Option.Some(e)
+}
+
+// Scrolls further apart than this are separate swipes; the ones closer
+// together, including those a swipe goes on sending after the finger
+// lifts, are one.
+const SWIPE_GAP_NS: i64 = 300000000
+
+// A tap on a target: the menu's button opens or closes it, and any other
+// closes it and sends the target's key.
+fn tap(mut app: App, k: KeyEvent): Option[Event] {
+  if k.key == MENU_KEY {
+    if app.menu {
+      app.menu = false
+    } else {
+      open_menu(mut app)
+    }
+    return Option.None
+  }
+  app.menu = false
+  return Option.Some(Event.Key(k))
+}
+
+const MENU_BG = Color.Rgb(48, 53, 63)
+const PRESSED = Color.Rgb(80, 88, 104)
+
+// The menu: every action of the view, with its keys, above the bottom bar.
+// It is near its button, or across the screen when that is narrow, and has
+// a blank row after each item when there is room, for bigger targets for a
+// finger. Items that do not fit scroll with the selection.
+fn draw_menu(mut b: term.Buffer, mut app: App) {
+  let items = menu_items(app)
+  let w = b.width
+  let h = b.height
+  let room = h - 2
+  if items.len == 0 || room < 3 {
+    app.menu = false
+    return
+  }
+  var keys_w: i64 = 0
+  var label_w: i64 = 0
+  for it in items {
+    keys_w = max(keys_w, term.text_width(it.keys))
+    label_w = max(label_w, term.text_width(it.label))
+  }
+  var mw = keys_w + label_w + 6
+  if mw > w || w < 60 {
+    mw = w
+  }
+  let x0 = w - mw
+  let pitch: i64 = if 2 * items.len + 1 <= room { 2 } else { 1 }
+  let shown = if pitch == 2 { items.len } else { min(items.len, room - 2) }
+  let mh = if pitch == 2 { 2 * shown + 1 } else { shown + 2 }
+  let y0 = h - 1 - mh
+  app.menu_at = clamp(app.menu_at, 0, items.len - 1)
+  if app.menu_at < app.menu_top {
+    app.menu_top = app.menu_at
+  }
+  if app.menu_at >= app.menu_top + shown {
+    app.menu_top = app.menu_at - shown + 1
+  }
+  b.fill(x0, y0, mw, mh, with_bg(fg(TEXT), MENU_BG))
+  for row in 0..shown {
+    let i = app.menu_top + row
+    if i >= items.len {
+      break
+    }
+    let it = items[i]
+    let y = y0 + 1 + row * pitch
+    let bg = if i == app.menu_at { SELECTED } else { MENU_BG }
+    if i == app.menu_at {
+      b.fill(x0, y, mw, 1, with_bg(fg(TEXT), bg))
+    }
+    let acts = it.key != Option.None
+    b.put(x0 + 2, y, w, it.keys, with_bold(with_bg(fg(if acts { TAG } else { DIM }), bg)))
+    b.put(x0 + 4 + keys_w, y, w - 1, it.label, with_bg(fg(if acts { TEXT } else { DIM }), bg))
+    if let Option.Some(k) = it.key {
+      b.target(x0, y, mw, pitch, k)
+    }
+  }
+  if app.menu_top > 0 {
+    b.put(w - 2, y0, w, "↑", with_bg(fg(DIM), MENU_BG))
+  }
+  if app.menu_top + shown < items.len {
+    b.put(w - 2, y0 + mh - 1, w, "↓", with_bg(fg(DIM), MENU_BG))
+  }
+  draw_menu_button(mut b, h - 1, true)
 }

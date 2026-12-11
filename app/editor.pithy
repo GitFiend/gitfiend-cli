@@ -1,5 +1,6 @@
 // A text being edited, with a cursor: the commit message in the status
-// view. Lines are not wrapped.
+// view. Lines longer than the width wrap, at a space when there is one,
+// and up and down move through the rows as they are drawn.
 
 import "gitfiend/term"
 
@@ -10,6 +11,14 @@ struct Editor {
   // The column that up and down keep to, through shorter lines, or -1
   // after any other key.
   goal: i64
+  // The width the text is drawn in, or 0 for no wrapping.
+  width: i64
+}
+
+// A row of the text as drawn: bytes `start` up to `end`.
+struct Wrap {
+  start: i64
+  end: i64
 }
 
 // Where the cursor is drawn: its line, and its column in that line.
@@ -19,7 +28,7 @@ struct Pos {
 }
 
 fn editor(text: String): Editor {
-  return Editor { text: text, at: text.len, goal: -1 }
+  return Editor { text: text, at: text.len, goal: -1, width: 0 }
 }
 
 fn insert(mut e: Editor, s: String) {
@@ -61,41 +70,90 @@ fn end(mut e: Editor) {
   e.at = line_end(e.text, e.at)
 }
 
-// Up and down keep the cursor's column, or go to the end of a shorter line.
+// Up and down go to the row before or after, as drawn, keeping the
+// cursor's column, or to the end of a shorter row.
 fn up(mut e: Editor) {
-  let start = line_start(e.text, e.at)
-  if start == 0 {
+  let rows = wrap(e.text, e.width)
+  let p = row_pos(e.text, rows, e.at)
+  if p.line == 0 {
     e.at = 0
     e.goal = -1
     return
   }
   e.goal = goal(e)
-  e.at = at_column(e.text, line_start(e.text, start - 1), e.goal)
+  e.at = at_column(e.text, rows, p.line - 1, e.goal)
 }
 
 fn down(mut e: Editor) {
-  let stop = line_end(e.text, e.at)
-  if stop == e.text.len {
-    e.at = stop
+  let rows = wrap(e.text, e.width)
+  let p = row_pos(e.text, rows, e.at)
+  if p.line == rows.len - 1 {
+    e.at = e.text.len
     e.goal = -1
     return
   }
   e.goal = goal(e)
-  e.at = at_column(e.text, stop + 1, e.goal)
+  e.at = at_column(e.text, rows, p.line + 1, e.goal)
 }
 
 fn goal(e: Editor): i64 {
   return if e.goal >= 0 { e.goal } else { cursor(e).col }
 }
 
+// Where the cursor is drawn: its row, as wrapped, and its column in it.
 fn cursor(e: Editor): Pos {
-  var line: i64 = 0
-  for i in 0..e.at {
-    if e.text[i] == '\n' {
-      line += 1
+  return row_pos(e.text, wrap(e.text, e.width), e.at)
+}
+
+// The rows `text` is drawn in, `width` wide. A line wraps after the last
+// space that fits, or in a word longer than a row. One column is kept free
+// at the end of each row for the cursor.
+fn wrap(text: String, width: i64): Vec[Wrap] {
+  let room = if width > 1 { width - 1 } else { text.len + 1 }
+  var out: Vec[Wrap] = []
+  var start: i64 = 0
+  while true {
+    let stop = line_end(text, start)
+    var row = start
+    var col: i64 = 0
+    // The byte after the last space in the row, or -1.
+    var space: i64 = -1
+    var i = start
+    while i < stop {
+      let next = char_after(text, i)
+      let w = term.text_width(text[i..next])
+      if col + w > room && i > row {
+        let cut = if space > row { space } else { i }
+        out.push(Wrap { start: row, end: cut })
+        row = cut
+        col = term.text_width(text[row..i])
+        space = -1
+      }
+      col += w
+      if text[i] == ' ' {
+        space = next
+      }
+      i = next
+    }
+    out.push(Wrap { start: row, end: stop })
+    if stop >= text.len {
+      break
+    }
+    start = stop + 1
+  }
+  return out
+}
+
+// The row and column of byte `at`. At the end of a row that wraps, it is
+// at the start of the next.
+fn row_pos(text: String, rows: Vec[Wrap], at: i64): Pos {
+  for i, r in rows {
+    let last = i + 1 == rows.len || rows[i + 1].start > r.end
+    if at >= r.start && (at < r.end || (at == r.end && last)) {
+      return Pos { line: i, col: term.text_width(text[r.start..at]) }
     }
   }
-  return Pos { line: line, col: term.text_width(e.text[line_start(e.text, e.at)..e.at]) }
+  return Pos { line: 0, col: 0 }
 }
 
 // The start of the character before byte `at`.
@@ -138,17 +196,21 @@ fn line_end(s: String, at: i64): i64 {
   return i
 }
 
-// The byte in the line starting at `start` that is `col` columns in, or
-// the line's end.
-fn at_column(s: String, start: i64, col: i64): i64 {
-  let stop = line_end(s, start)
-  var i = start
-  while i < stop {
+// The byte in row `n` that is `col` columns in, or the row's end. The end
+// of a row that wraps is the start of the next, so the last character
+// before it stands in for it.
+fn at_column(s: String, rows: Vec[Wrap], n: i64, col: i64): i64 {
+  let r = rows[n]
+  var i = r.start
+  while i < r.end {
     let next = char_after(s, i)
-    if term.text_width(s[start..next]) > col {
+    if term.text_width(s[r.start..next]) > col {
       break
     }
     i = next
+  }
+  if i == r.end && i > r.start && n + 1 < rows.len && rows[n + 1].start == r.end {
+    return char_before(s, i)
   }
   return i
 }

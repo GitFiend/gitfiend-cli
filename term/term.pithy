@@ -25,6 +25,9 @@ pub struct Term {
   pending: Vec[u8]
   events: Vec[Event]
   out: Vec[u8]
+  // A file to write the bytes read to, from `GITFIEND_INPUT_LOG`, to see
+  // what a terminal sends; "" for none.
+  log: String
 }
 
 pub struct Size {
@@ -67,6 +70,7 @@ pub fn open(): Result[Term, os.Error] {
       pending: [],
       events: [],
       out: [],
+      log: os.env("GITFIEND_INPUT_LOG").unwrap_or(""),
     },
   )
 }
@@ -158,6 +162,9 @@ pub fn wait(mut t: Term, watch: Vec[i32], timeout_ms: i64): Option[Event] {
     if ready[0] {
       match os.read(STDIN, 4096) {
         Result.Ok(Option.Some(bytes)) => {
+          if t.log.len > 0 {
+            let _ = os.append_file(t.log, shown_bytes(bytes) + "\n")
+          }
           for b in bytes {
             t.pending.push(b)
           }
@@ -176,6 +183,27 @@ pub fn wait(mut t: Term, watch: Vec[i32], timeout_ms: i64): Option[Event] {
       t.events.push(Event.Ready(others))
     }
   }
+}
+
+// Bytes as text that can be read: ESC as `\e`, and other control and
+// non-ASCII bytes in hex.
+pub fn shown_bytes(bytes: Vec[u8]): String {
+  let hex = "0123456789abcdef"
+  var out: Vec[u8] = []
+  for b in bytes {
+    if b == ESC {
+      out.push('\\')
+      out.push('e')
+    } else if b >= 0x20 && b < 0x7F && b != '\\' {
+      out.push(b)
+    } else {
+      out.push('\\')
+      out.push('x')
+      out.push(hex[(b >> 4) as i64])
+      out.push(hex[(b & 15) as i64])
+    }
+  }
+  return out.utf8()
 }
 
 fn take_events(mut t: Term, flush: bool) {

@@ -614,20 +614,47 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
     }
   }
 
-  b.fill(0, h - 1, w, 1, bar)
-  if v.message.len > 0 {
-    b.put(1, h - 1, w, v.message, with_bg(fg(ERROR), BAR))
-  } else if v.editing {
-    b.put(1, h - 1, w, "esc done · enter new line", with_bg(fg(DIM), BAR))
-  } else if on_message(v) {
-    b.put(1, h - 1, w, "enter write · c commit · esc back", with_bg(fg(DIM), BAR))
-  } else if v.in_diff {
-    b.put(1, h - 1, w, "space leave out/put back hunk · j/k hunk · tab files · c commit", with_bg(fg(DIM), BAR))
-  } else if v.op != git.Operation.Nothing {
-    b.put(1, h - 1, w, "tab hunks · m message · c commit all · esc back", with_bg(fg(DIM), BAR))
-  } else {
-    b.put(1, h - 1, w, "space leave out/put back · a all in · u all out · tab hunks · m message · c commit · esc back", with_bg(fg(DIM), BAR))
+  draw_bar(mut b, v.message, ERROR, status_hints(v))
+}
+
+fn status_hints(v: StatusView): Vec[Hint] {
+  let back = hint("esc", "back", Key.Esc)
+  let commit = hint("c", "commit", Key.Char('c'))
+  if v.editing {
+    return [hint("esc", "done", Key.Esc), hint("enter", "new line", Key.Enter)]
   }
+  if on_message(v) {
+    return [hint("enter", "write", Key.Enter), commit, back]
+  }
+  if v.in_diff {
+    return [
+      hint("space", "leave out/put back hunk", Key.Char(' ')),
+      info("j/k", "hunk"),
+      menu_only("j", "next hunk", Key.Char('j')),
+      menu_only("k", "previous hunk", Key.Char('k')),
+      hint("tab", "files", Key.Tab),
+      commit,
+    ]
+  }
+  if v.op != git.Operation.Nothing {
+    return [
+      hint("tab", "hunks", Key.Tab),
+      hint("m", "message", Key.Char('m')),
+      hint("c", "commit all", Key.Char('c')),
+      menu_only("C", "continue " + v.op.operation_name(), Key.Char('C')),
+      menu_only("A", "abort " + v.op.operation_name(), Key.Char('A')),
+      back,
+    ]
+  }
+  return [
+    hint("space", "leave out/put back", Key.Char(' ')),
+    hint("a", "all in", Key.Char('a')),
+    hint("u", "all out", Key.Char('u')),
+    hint("tab", "hunks", Key.Tab),
+    hint("m", "message", Key.Char('m')),
+    commit,
+    back,
+  ]
 }
 
 fn draw_status_row(mut b: term.Buffer, v: StatusView, row: i64, lw: i64) {
@@ -694,6 +721,11 @@ fn letter_colour(c: u8): Color {
   }
 }
 
+// How wide the message is drawn, on a screen `w` wide.
+fn message_width(w: i64): i64 {
+  return w - list_width(w) - 2
+}
+
 // The message being written, with the cursor when it is being edited.
 fn draw_message(mut b: term.Buffer, v: StatusView, x0: i64, body_h: i64) {
   let w = b.width
@@ -701,18 +733,21 @@ fn draw_message(mut b: term.Buffer, v: StatusView, x0: i64, body_h: i64) {
     b.put(x0, 1, w, "enter to write a message", fg(DIM))
     return
   }
-  let lines = v.msg.text.split("\n")
-  let at = cursor(v.msg)
-  // Keep the cursor's line in view.
+  let text = v.msg.text
+  let rows = wrap(text, message_width(w))
+  let at = row_pos(text, rows, v.msg.at)
+  // Keep the cursor's row in view.
   let top = if at.line >= body_h { at.line - body_h + 1 } else { 0 }
+  let subject_end = line_end(text, 0)
   for row in 0..body_h {
     let i = top + row
-    if i >= lines.len {
+    if i >= rows.len {
       break
     }
     // The subject, then the body after a blank line.
-    let style = if i == 0 { with_bold(fg(TEXT)) } else { fg(TEXT) }
-    b.put(x0, row + 1, w, lines[i], style)
+    let r = rows[i]
+    let style = if r.start <= subject_end { with_bold(fg(TEXT)) } else { fg(TEXT) }
+    b.put(x0, row + 1, w, text[r.start..r.end], style)
   }
   if v.editing {
     let x = x0 + at.col

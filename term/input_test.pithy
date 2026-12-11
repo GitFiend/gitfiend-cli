@@ -101,3 +101,34 @@ fn mods(k: Key, ctrl: bool, alt: bool, shift: bool): Event {
   assert_eq(es.len, 1)
   assert(es[0] == key(Key.Char('q')))
 }
+
+@test fn old_mouse_reports() {
+  // X10: ESC [ M, then the button, x and y, each plus 32.
+  let Event.Mouse(p) = only("\x1b[M *%") else {
+    assert(false)
+  }
+  assert(p.kind == MouseKind.Press(0))
+  assert_eq(p.x, 9)
+  assert_eq(p.y, 4)
+  // A release is button 3.
+  let Event.Mouse(r) = only("\x1b[M#*%") else {
+    assert(false)
+  }
+  assert(r.kind == MouseKind.Release(0))
+  let Event.Mouse(w) = only("\x1b[Ma!!") else {
+    assert(false)
+  }
+  assert(w.kind == MouseKind.ScrollDown)
+  // urxvt: the button plus 32, as numbers.
+  let Event.Mouse(u) = only("\x1b[32;10;5M") else {
+    assert(false)
+  }
+  assert(u.kind == MouseKind.Press(0))
+  assert_eq(u.x, 9)
+  // An X10 report waits for its three bytes.
+  assert_eq(events("\x1b[M *", false).len, 0)
+}
+
+@test fn bytes_are_shown_readably() {
+  assert_eq(shown_bytes("\x1b[<0;1;2Mq\x01".bytes()), "\\e[<0;1;2Mq\\x01")
+}

@@ -186,6 +186,9 @@ fn alt(e: Event): Event {
 // A control sequence: ESC `[`, parameter bytes, then a final byte from `@`
 // to `~`.
 fn parse_csi(b: Vec[u8], i: i64, flush: bool): Parsed {
+  if i + 2 < b.len && b[i + 2] == 'M' {
+    return parse_x10(b, i, flush)
+  }
   var j = i + 2
   while j < b.len && (b[j] < 0x40 || b[j] > 0x7E) {
     j += 1
@@ -205,6 +208,13 @@ fn parse_csi(b: Vec[u8], i: i64, flush: bool): Parsed {
     }
   }
   let ps = params(b, i + 2, j)
+  // urxvt's mouse report: the button plus 32, x and y, then `M`.
+  if fin == 'M' && ps.len == 3 {
+    return match mouse_event(ps[0] - 32, ps[1], ps[2], false) {
+      Option.Some(e) => Parsed.Done(e, n)
+      Option.None => Parsed.Skip(n)
+    }
+  }
   if fin == '~' {
     let first = if ps.len > 0 { ps[0] } else { 0 }
     if first == 200 {
@@ -295,14 +305,41 @@ fn mouse(ps: Vec[i64], fin: u8): Option[Event] {
   if ps.len != 3 || (fin != 'M' && fin != 'm') {
     return Option.None
   }
-  let code = ps[0]
+  return mouse_event(ps[0], ps[1], ps[2], fin == 'm')
+}
+
+// The old X10 mouse report, for terminals that do not do SGR's: ESC `[M`,
+// then the button, x and y as bytes, each plus 32.
+fn parse_x10(b: Vec[u8], i: i64, flush: bool): Parsed {
+  if i + 5 >= b.len {
+    if flush {
+      return Parsed.Skip(b.len - i)
+    }
+    return Parsed.Incomplete
+  }
+  let code = b[i + 3] as i64 - 32
+  return match mouse_event(code, b[i + 4] as i64 - 32, b[i + 5] as i64 - 32, false) {
+    Option.Some(e) => Parsed.Done(e, 6)
+    Option.None => Parsed.Skip(6)
+  }
+}
+
+// A mouse report's event, from its button code and its cell counted from
+// 1. Without SGR's `m`, a release is button 3, which does not say which
+// button was let go of: it counts as the left one.
+fn mouse_event(code: i64, x: i64, y: i64, released: bool): Option[Event] {
+  if code < 0 || x < 1 || y < 1 {
+    return Option.None
+  }
   let button = (code & 3) as u8
   let kind = if code & 64 != 0 {
     if button == 0 { MouseKind.ScrollUp } else { MouseKind.ScrollDown }
   } else if code & 32 != 0 {
     if button == 3 { MouseKind.Move } else { MouseKind.Drag(button) }
-  } else if fin == 'm' {
+  } else if released {
     MouseKind.Release(button)
+  } else if button == 3 {
+    MouseKind.Release(0)
   } else {
     MouseKind.Press(button)
   }
@@ -310,8 +347,8 @@ fn mouse(ps: Vec[i64], fin: u8): Option[Event] {
     Event.Mouse(
       MouseEvent {
         kind: kind,
-        x: ps[1] - 1,
-        y: ps[2] - 1,
+        x: x - 1,
+        y: y - 1,
         shift: code & 4 != 0,
         alt: code & 8 != 0,
         ctrl: code & 16 != 0,

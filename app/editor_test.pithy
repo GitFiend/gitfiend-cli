@@ -53,3 +53,40 @@ fn at(e: Editor): String {
   down(mut e)
   assert_eq(at(e), "日本\nab|cd")
 }
+
+fn rows_of(text: String, width: i64): Vec[String] {
+  var out: Vec[String] = []
+  for r in wrap(text, width) {
+    out.push(text[r.start..r.end])
+  }
+  return out
+}
+
+@test fn long_lines_wrap_at_spaces() {
+  // A width of 11 leaves 10 columns, and one for the cursor.
+  assert_eq(rows_of("fix the bug in wrapping\n\nbody", 11), ["fix the ", "bug in ", "wrapping", "", "body"])
+  // A word longer than a row is cut.
+  assert_eq(rows_of("abcdefghijklm", 6), ["abcde", "fghij", "klm"])
+  assert_eq(rows_of("", 6), [""])
+  // No width: no wrapping.
+  assert_eq(rows_of("a long line", 0), ["a long line"])
+}
+
+@test fn the_cursor_follows_the_rows() {
+  var e = editor("fix the bug in wrapping")
+  e.width = 11
+  assert_eq(cursor(e).line, 2)
+  assert_eq(cursor(e).col, 8)
+  up(mut e)
+  // "bug in " is shorter: its end, before the next row's start.
+  assert_eq(at(e), "fix the bug in| wrapping")
+  up(mut e)
+  assert_eq(at(e), "fix the| bug in wrapping")
+  e.at = 8
+  // The start of a row that wraps is drawn on that row.
+  assert_eq(cursor(e).line, 1)
+  assert_eq(cursor(e).col, 0)
+  down(mut e)
+  down(mut e)
+  assert_eq(at(e), "fix the bug in wrapping|")
+}
