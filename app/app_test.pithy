@@ -74,3 +74,18 @@ import "gitfiend/term" { Key }
   assert_eq(rows[n - 1].line, 6)
   assert_eq(rows[n - 4].line, 5)
 }
+
+@test fn narrow_screens_show_one_pane() {
+  let wide = panes(120, false)
+  assert_eq(wide.list, 40)
+  assert_eq(wide.pane, 41)
+  assert(panes(120, true) == wide)
+  assert(panes(50, false) == Panes { list: 50, pane: 50 })
+  assert(panes(50, true) == Panes { list: 0, pane: 0 })
+}
+
+@test fn hunk_headings_are_cut_down() {
+  assert_eq(short_hunk("@@ -99,6 +99,13 @@ struct App"), "── 99 struct App")
+  assert_eq(short_hunk("@@ -1 +1,2 @@"), "── 1")
+  assert_eq(short_hunk("not a heading"), "not a heading")
+}

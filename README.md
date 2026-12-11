@@ -16,9 +16,11 @@ cd some/repo && path/to/gitfiend
 | Branches | `enter` check out, `n` new branch, `d` delete, `m` merge into the current branch, `r` rebase the current branch onto it, `o` show in the log, `esc` back |
 | Changes | `space` leave out a file or hunk, or put it back, `a`/`u` put back or leave out all, `tab` switch to hunks, `m` write the message (`esc` when done), `c` commit; after a stopped merge or rebase, `C` continue and `A` abort |
 
-The bottom bar shows the keys that fit. `?` or `F1`, or the `≡` button at its right, opens a menu of every action in the view; `j`/`k` and `enter` pick one, or press its key. The keys on the bar and the menu's items can be clicked or tapped, which acts when the finger lifts, so sliding off one does nothing. Questions have `yes` and `no` buttons.
+The bottom bar shows the keys that fit. `?` or `F1`, or the `≡` button at its right, opens a menu of every action in the view; `j`/`k` and `enter` pick one, or press its key. The keys on the bar and the menu's items can be clicked or tapped. Questions have `yes` and `no` buttons.
 
-Some terminals on phones and tablets, such as Rex, send swipes as scrolling and do not send taps. Until gitfiend sees a click or a tap, a swipe that starts on a button (a key on the bar, `≡`, a menu item, `yes` or `no`) presses it, and the rest of that swipe does nothing. To see what a terminal sends, run with `GITFIEND_INPUT_LOG=path`, which writes the bytes read to that file.
+Some terminals on phones and tablets, such as Rex, send swipes as scrolling and do not send taps. Until gitfiend sees a click or a tap, with its release, a swipe that starts on a button (a key on the bar, `≡`, a menu item, `yes` or `no`) presses it, and the rest of that swipe does nothing. To see what a terminal sends, run with `GITFIEND_INPUT_LOG=path`, which writes the bytes read to that file.
+
+Below 80 columns, the commit and changes views show either their list of files or a file's diff, across the screen. `enter` in a commit, or `tab` in the changes, shows the diff, as does a tap on the file already selected; `esc` goes back to the list. Diffs there show one line number, without `+` or `-`, and hunk headings are cut to where they start and the code they are in.
 
 When the working tree has changes, they are a row above the commits, with a line to the commit `HEAD` is on. It is selected and opened like a commit; `n` there makes a branch at `HEAD` that takes the changes along.
 

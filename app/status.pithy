@@ -483,16 +483,19 @@ fn list_key(mut v: StatusView, k: KeyEvent): Action {
     Key.Char(' ') | Key.Enter => toggle_selected_file(mut v)
     Key.Char('a') => set_all(mut v, true)
     Key.Char('u') => set_all(mut v, false)
-    Key.Tab | Key.Char('l') | Key.Right => {
-      if hunk_count(v) > 0 {
-        v.in_diff = true
-        v.hunk = 0
-        show_hunk(mut v)
-      }
-    }
+    Key.Tab | Key.Char('l') | Key.Right => open_hunks(mut v)
     _ => {}
   }
   return Action.Nothing
+}
+
+// Moves the keys to the selected file's hunks, if it has any.
+fn open_hunks(mut v: StatusView) {
+  if hunk_count(v) > 0 {
+    v.in_diff = true
+    v.hunk = 0
+    show_hunk(mut v)
+  }
 }
 
 fn diff_key(mut v: StatusView, k: KeyEvent): Action {
@@ -512,7 +515,8 @@ fn diff_key(mut v: StatusView, k: KeyEvent): Action {
   return Action.Nothing
 }
 
-fn status_mouse(mut v: StatusView, kind: MouseKind, x: i64, y: i64, list_w: i64, page: i64) {
+fn status_mouse(mut v: StatusView, kind: MouseKind, x: i64, y: i64, w: i64, page: i64) {
+  let list_w = panes(w, status_detail(v)).list
   match kind {
     MouseKind.ScrollUp => {
       if x < list_w {
@@ -530,11 +534,20 @@ fn status_mouse(mut v: StatusView, kind: MouseKind, x: i64, y: i64, list_w: i64,
     }
     MouseKind.Press(0) => {
       if x < list_w && y >= 1 && y - 1 < v.rows.len && v.rows[y - 1].entry != HEADING {
+        let again = y - 1 == v.selected
         v.in_diff = false
         select_row(mut v, y - 1 - v.selected)
-        // A click on the box leaves the file out or puts it back.
+        // A click on the box leaves the file out or puts it back. On a
+        // narrow screen, one on the rest of the file selected shows its
+        // hunks, and one on the message selected opens it for writing.
         if x <= 4 && v.rows[v.selected].entry >= 0 {
           toggle_selected_file(mut v)
+        } else if again && narrow(w) {
+          if on_message(v) {
+            v.editing = true
+          } else {
+            open_hunks(mut v)
+          }
         }
       } else if x > list_w && on_message(v) {
         v.editing = true
@@ -558,31 +571,40 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
   b.fill(0, 0, w, 1, bar)
   var x = b.put(1, 0, w, "Changes", with_bold(bar))
   let s = v.status
-  x = draw_parts(mut b, x + 2, branch_sync(s))
+  if narrow(w) && v.in_diff && v.has_file {
+    // With only the diff shown, the top bar says which file it is.
+    x = b.put(x + 2, 0, w - 1, v.file.path(), bar)
+  } else {
+    x = draw_parts(mut b, x + 2, branch_sync(s))
+  }
   if v.op != git.Operation.Nothing {
     b.put(x + 2, 0, w, v.op.operation_name() + " stopped · C continue · A abort", with_bold(with_bg(fg(TAG), BAR)))
   }
 
-  let lw = list_width(w)
+  let p = panes(w, status_detail(v))
+  let lw = p.list
+  let x0 = p.pane
   let body_h = h - 2
-  for y in 1..h - 1 {
-    b.put(lw, y, lw + 1, "│", fg(DIM))
-  }
-  if v.rows.len <= 1 && v.job == Option.None {
-    b.put(2, 3, lw, "Nothing to commit", fg(DIM))
-  }
-  for row in 0..body_h {
-    if row >= v.rows.len {
-      break
+  draw_divider(mut b, p)
+  if lw > 0 {
+    if v.rows.len <= 1 && v.job == Option.None {
+      b.put(2, 3, lw, "Nothing to commit", fg(DIM))
     }
-    draw_status_row(mut b, v, row, lw)
+    for row in 0..body_h {
+      if row >= v.rows.len {
+        break
+      }
+      draw_status_row(mut b, v, row, lw)
+    }
   }
 
-  if on_message(v) {
-    draw_message(mut b, v, lw + 2, body_h)
+  if x0 >= w {
+    // The pane is hidden.
+  } else if on_message(v) {
+    draw_message(mut b, v, x0 + 1, body_h)
   } else if v.has_file {
     if v.file.binary {
-      b.put(lw + 2, 1, w, "Binary file", fg(DIM))
+      b.put(x0 + 1, 1, w, "Binary file", fg(DIM))
     }
     let hunk_at = if v.in_diff && hunk_count(v) > 0 { v.file.hunks()[v.hunk] } else { -1 }
     let path = v.file.path()
@@ -602,24 +624,26 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
         continue
       }
       let y = i - v.scroll + 1
-      draw_line(mut b, l, lw + 1, y)
+      let end = draw_line(mut b, l, x0, y, narrow(w))
       if in_hunk {
-        b.put(lw + 1, y, lw + 2, "▌", fg(TAG))
+        b.put(x0, y, x0 + 1, "▌", fg(TAG))
       } else if out {
-        b.put(lw + 1, y, lw + 2, "╎", fg(DIM))
+        b.put(x0, y, x0 + 1, "╎", fg(DIM))
       }
       if out && l.kind == git.LineKind.Hunk {
-        b.put(lw + 3 + term.text_width(l.text), y, w, "left out", with_bold(fg(DIM)))
+        b.put(end + 1, y, w, "left out", with_bold(fg(DIM)))
       }
     }
   }
 
-  draw_bar(mut b, v.message, ERROR, status_hints(v))
+  draw_bar(mut b, v.message, ERROR, status_hints(v, w))
 }
 
-fn status_hints(v: StatusView): Vec[Hint] {
+fn status_hints(v: StatusView, w: i64): Vec[Hint] {
   let back = hint("esc", "back", Key.Esc)
   let commit = hint("c", "commit", Key.Char('c'))
+  // On a narrow screen, the hunks are where the diff is shown.
+  let hunks = hint("tab", if narrow(w) { "diff" } else { "hunks" }, Key.Tab)
   if v.editing {
     return [hint("esc", "done", Key.Esc), hint("enter", "new line", Key.Enter)]
   }
@@ -638,7 +662,7 @@ fn status_hints(v: StatusView): Vec[Hint] {
   }
   if v.op != git.Operation.Nothing {
     return [
-      hint("tab", "hunks", Key.Tab),
+      hunks,
       hint("m", "message", Key.Char('m')),
       hint("c", "commit all", Key.Char('c')),
       menu_only("C", "continue " + v.op.operation_name(), Key.Char('C')),
@@ -646,15 +670,20 @@ fn status_hints(v: StatusView): Vec[Hint] {
       back,
     ]
   }
-  return [
-    hint("space", "leave out/put back", Key.Char(' ')),
-    hint("a", "all in", Key.Char('a')),
-    hint("u", "all out", Key.Char('u')),
-    hint("tab", "hunks", Key.Tab),
-    hint("m", "message", Key.Char('m')),
-    commit,
-    back,
-  ]
+  let toggle = hint("space", "leave out/put back", Key.Char(' '))
+  // On a narrow screen the diff is behind a key, which comes first.
+  let first = if narrow(w) { [hunks, toggle] } else { [toggle] }
+  var out = first
+  for h in [hint("a", "all in", Key.Char('a')), hint("u", "all out", Key.Char('u'))] {
+    out.push(h)
+  }
+  if !narrow(w) {
+    out.push(hunks)
+  }
+  for h in [hint("m", "message", Key.Char('m')), commit, back] {
+    out.push(h)
+  }
+  return out
 }
 
 fn draw_status_row(mut b: term.Buffer, v: StatusView, row: i64, lw: i64) {
@@ -721,9 +750,16 @@ fn letter_colour(c: u8): Color {
   }
 }
 
-// How wide the message is drawn, on a screen `w` wide.
-fn message_width(w: i64): i64 {
-  return w - list_width(w) - 2
+// How wide a message is drawn on a screen `w` wide, from a column after
+// the pane's start.
+fn message_width(w: i64, detail: bool): i64 {
+  return w - panes(w, detail).pane - 1
+}
+
+// Whether the status view shows the diff or the message rather than the
+// list, on a narrow screen.
+fn status_detail(v: StatusView): bool {
+  return v.in_diff || v.editing
 }
 
 // The message being written, with the cursor when it is being edited.
@@ -734,7 +770,7 @@ fn draw_message(mut b: term.Buffer, v: StatusView, x0: i64, body_h: i64) {
     return
   }
   let text = v.msg.text
-  let rows = wrap(text, message_width(w))
+  let rows = wrap(text, message_width(w, status_detail(v)))
   let at = row_pos(text, rows, v.msg.at)
   // Keep the cursor's row in view.
   let top = if at.line >= body_h { at.line - body_h + 1 } else { 0 }

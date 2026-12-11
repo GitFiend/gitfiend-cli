@@ -286,22 +286,22 @@ fn handle(mut app: App, e: Event, page: i64) {
     match e {
       Event.Key(k) => {
         // The message wraps as it is drawn, for up and down.
-        app.status.msg.width = message_width(app_width())
+        app.status.msg.width = message_width(app_width(), status_detail(app.status))
         status_key(mut app.status, k, page)
       }
       Event.Mouse(m) => {
-        status_mouse(mut app.status, m.kind, m.x, m.y, list_width(app_width()), page)
+        status_mouse(mut app.status, m.kind, m.x, m.y, app_width(), page)
         Action.Nothing
       }
       _ => Action.Nothing
     }
   } else if app.view.open {
     // The message wraps as it is drawn, for scrolling.
-    app.view.width = message_width(app_width())
+    app.view.width = message_width(app_width(), app.view.detail)
     match e {
-      Event.Key(k) => if view_key(mut app.view, k, page) { Action.Nothing } else { Action.Close }
+      Event.Key(k) => if view_key(mut app.view, k, page, app_width()) { Action.Nothing } else { Action.Close }
       Event.Mouse(m) => {
-        view_mouse(mut app.view, m.kind, m.x, m.y, list_width(app_width()), page)
+        view_mouse(mut app.view, m.kind, m.x, m.y, app_width(), page)
         Action.Nothing
       }
       _ => Action.Nothing
@@ -1185,10 +1185,10 @@ const MENU_KEY = Key.F(1)
 // The actions of the view on screen.
 fn current_hints(app: App): Vec[Hint] {
   if app.status.open {
-    return status_hints(app.status)
+    return status_hints(app.status, app_width())
   }
   if app.view.open {
-    return view_hints(app.view)
+    return view_hints(app.view, app_width())
   }
   if app.branches.open {
     return branches_hints(app.changes)
