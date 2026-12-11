@@ -58,3 +58,19 @@ import "gitfiend/term" { Key }
   assert(b.target_at(3, 4).is_none())
   assert(b.targets.len == 1)
 }
+
+@test fn a_commit_message_wraps() {
+  var v = closed_view()
+  v.commit.id = "abc"
+  v.commit.author = "A"
+  v.commit.email = "a@b"
+  v.diff.message = "subject\n\nthe body is long"
+  let rows = message_rows(v, 8)
+  // After the header's four lines, the body's line wraps in three.
+  let n = rows.len
+  assert_eq(rows[n - 3].text, "the ")
+  assert_eq(rows[n - 2].text, "body is ")
+  assert_eq(rows[n - 1].text, "long")
+  assert_eq(rows[n - 1].line, 6)
+  assert_eq(rows[n - 4].line, 5)
+}

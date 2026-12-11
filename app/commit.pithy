@@ -17,6 +17,15 @@ struct CommitView {
   scroll: i64
   // The selected file's lines, ready to draw.
   lines: Vec[ViewLine]
+  // How wide the message is drawn, which it wraps to.
+  width: i64
+}
+
+// A row of the message as drawn, and the line of `message_lines` it is
+// part of.
+struct MessageRow {
+  text: String
+  line: i64
 }
 
 struct ViewLine {
@@ -38,6 +47,7 @@ fn closed_view(): CommitView {
     selected: 0,
     scroll: 0,
     lines: [],
+    width: 0,
   }
 }
 
@@ -195,8 +205,20 @@ fn view_mouse(mut v: CommitView, kind: MouseKind, x: i64, y: i64, list_w: i64, p
 }
 
 fn scroll(mut v: CommitView, by: i64, page: i64) {
-  let total = if v.selected == 0 { message_lines(v).len } else { v.lines.len }
+  let total = if v.selected == 0 { message_rows(v, v.width).len } else { v.lines.len }
   v.scroll = clamp(v.scroll + by, 0, total - page)
+}
+
+// The message's lines wrapped to `width`, using its last column too, as
+// nothing is typed there.
+fn message_rows(v: CommitView, width: i64): Vec[MessageRow] {
+  var out: Vec[MessageRow] = []
+  for i, line in message_lines(v) {
+    for r in wrap(line, width + 1) {
+      out.push(MessageRow { text: line[r.start..r.end], line: i })
+    }
+  }
+  return out
 }
 
 fn message_lines(v: CommitView): Vec[String] {
@@ -245,14 +267,15 @@ fn draw_view(mut b: term.Buffer, v: CommitView) {
     b.put(lw, y, lw + 1, "│", fg(DIM))
   }
   if v.selected == 0 {
-    let lines = message_lines(v)
+    let rows = message_rows(v, message_width(w))
     for row in 0..body_h {
       let i = v.scroll + row
-      if i >= lines.len {
+      if i >= rows.len {
         break
       }
-      let style = if i == 0 { fg(TAG) } else if i < 3 { fg(DIM) } else { fg(TEXT) }
-      b.put(lw + 2, row + 1, w, lines[i], style)
+      let n = rows[i].line
+      let style = if n == 0 { fg(TAG) } else if n < 3 { fg(DIM) } else { fg(TEXT) }
+      b.put(lw + 2, row + 1, w, rows[i].text, style)
     }
   } else {
     let f = v.diff.files[v.selected - 1]

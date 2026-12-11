@@ -106,10 +106,10 @@ struct App {
   menu_top: i64
   // The target pressed and not let go of yet.
   pressed: Option[term.Target]
-  // Whether the terminal has sent a press, so it sends clicks and taps.
-  // Until it has, a swipe that starts on a target does what it stands for:
-  // some terminals on phones and tablets send swipes as scrolling, and do
-  // not send taps.
+  // Whether the terminal has sent a press and its release, so it sends
+  // clicks and taps. Until it has, a swipe that starts on a target does
+  // what it stands for: some terminals on phones and tablets send swipes
+  // as scrolling, and do not send taps.
   clicks: bool
   // When the last scroll came, to tell one swipe from the next, and
   // whether the swipe going on started on a target and is used up.
@@ -296,6 +296,8 @@ fn handle(mut app: App, e: Event, page: i64) {
       _ => Action.Nothing
     }
   } else if app.view.open {
+    // The message wraps as it is drawn, for scrolling.
+    app.view.width = message_width(app_width())
     match e {
       Event.Key(k) => if view_key(mut app.view, k, page) { Action.Nothing } else { Action.Close }
       Event.Mouse(m) => {
@@ -1368,20 +1370,19 @@ fn menu_key(mut app: App, k: KeyEvent, page: i64): bool {
   return true
 }
 
-// Clicks and taps on targets. Pressing one marks it, and letting go on it
-// sends its key, so that a finger that slides off, or that scrolls, does
-// nothing. While the menu is open, a press anywhere else closes it. A press
-// on a bar that misses its targets does nothing. Returns the event left for
-// the view, if any.
+// Clicks and taps on targets. Pressing one sends its key at once: some
+// terminals send no release, or one that says nothing of where. The target
+// stays shaded until the release, which does nothing more. While the menu
+// is open, a press anywhere else closes it. A press on a bar that misses
+// its targets does nothing. Returns the event left for the view, if any.
 fn pointer(mut app: App, b: term.Buffer, e: Event): Option[Event] {
   let Event.Mouse(m) = e else { return Option.Some(e) }
   let at = b.target_at(m.x, m.y)
   match m.kind {
     MouseKind.Press(0) => {
-      app.clicks = true
       app.pressed = at
-      if at != Option.None {
-        return Option.None
+      if let Option.Some(t) = at {
+        return tap(mut app, t.key)
       }
       if app.menu {
         app.menu = false
@@ -1393,20 +1394,16 @@ fn pointer(mut app: App, b: term.Buffer, e: Event): Option[Event] {
     }
     MouseKind.Drag(0) => {
       if app.pressed != Option.None {
-        if at != app.pressed {
-          app.pressed = Option.None
-        }
         return Option.None
       }
     }
     // Any button: some terminals do not say which was let go of.
     MouseKind.Release(_) => {
-      let Option.Some(p) = app.pressed else { return Option.Some(e) }
-      app.pressed = Option.None
-      if at == Option.Some(p) {
-        return tap(mut app, p.key)
+      app.clicks = true
+      if app.pressed != Option.None {
+        app.pressed = Option.None
+        return Option.None
       }
-      return Option.None
     }
     MouseKind.ScrollUp | MouseKind.ScrollDown => {
       let now = time.monotonic_ns()
