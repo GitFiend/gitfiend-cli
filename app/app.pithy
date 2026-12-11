@@ -713,6 +713,7 @@ fn load_changes(mut app: App) {
   let Option.Some(j) = app.changes_job else { return }
   app.changes_job = Option.None
   let had = has_changes(app)
+  let first = !app.changes_loaded
   match j.finish() {
     Result.Ok(out) => {
       app.changes = git.parse_status(out)
@@ -726,6 +727,12 @@ fn load_changes(mut app: App) {
   app.op = git.operation(app.git_dir)
   app.draft = subject(read_message(app.git_dir))
   let have = has_changes(app)
+  // At the start, with changes, show them, and on a narrow screen their
+  // diff, unless a view has been opened since.
+  if first && have && !app.status.open && !app.view.open && !app.branches.open {
+    app.status = open_status(app.repo, app.git_dir)
+    app.status.in_diff = narrow(app_width())
+  }
   // After a commit that took every change, go back to the log, on the new
   // commit. Not while a merge or rebase has stopped, which is continued
   // from the status view.

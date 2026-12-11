@@ -26,6 +26,8 @@ When the working tree has changes, they are a row above the commits, with a line
 
 Nothing needs staging: a commit takes every change in the working tree, new files included, except what is left out in the changes view, as whole files (`[ ]`) or single hunks (`[-]` for a file partly left out). What is left out is kept until the file is no longer changed. Git's index is set to match only when committing, so anything staged some other way is replaced by the changes view's choice. After a stopped merge or rebase, the commit takes every change.
 
+When gitfiend starts with changes in the working tree, it opens on them, showing their diff on a narrow screen; `‹ commits` goes to the log.
+
 The changes have a message, as a commit does: the first entry of their list. What is written there is kept in the git directory, so it survives quitting, until `c` commits with it. With no message, `c` opens the message for writing; `esc`, then `c` again, commits.
 
 The top bar shows the branch `HEAD` is on and its upstream, with `↑` the commits to push and `↓` the commits to pull, as of the last fetch.
