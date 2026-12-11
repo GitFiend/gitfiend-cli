@@ -287,17 +287,19 @@ fn handle(mut app: App, e: Event, page: i64) {
       Event.Key(k) => {
         // The message wraps as it is drawn, for up and down.
         app.status.msg.width = message_width(app_width(), status_detail(app.status))
+        app.status.screen_w = app_width()
         status_key(mut app.status, k, page)
       }
       Event.Mouse(m) => {
+        app.status.screen_w = app_width()
         status_mouse(mut app.status, m.kind, m.x, m.y, app_width(), page)
         Action.Nothing
       }
       _ => Action.Nothing
     }
   } else if app.view.open {
-    // The message wraps as it is drawn, for scrolling.
-    app.view.width = message_width(app_width(), app.view.detail)
+    // The message and the diff wrap as they are drawn, for scrolling.
+    app.view.width = app_width()
     match e {
       Event.Key(k) => if view_key(mut app.view, k, page, app_width()) { Action.Nothing } else { Action.Close }
       Event.Mouse(m) => {

@@ -15,9 +15,11 @@ struct CommitView {
   // 0 for the message, and 1 + the index of a file.
   selected: i64
   scroll: i64
-  // The selected file's lines, ready to draw.
+  // Every file's lines, ready to draw, one after another, each file's
+  // starting with a heading; and the line each file starts at.
   lines: Vec[ViewLine]
-  // How wide the message is drawn, which it wraps to.
+  starts: Vec[i64]
+  // The screen's width, which the message and the diff wrap to.
   width: i64
   // On a narrow screen, whether the diff or the message of the file
   // selected is shown, rather than the list of files.
@@ -38,6 +40,8 @@ struct ViewLine {
   // With tabs expanded.
   text: String
   spans: Vec[hl.Span]
+  // A file's heading, above its lines, rather than a line of a diff.
+  heading: bool = false
 }
 
 fn closed_view(): CommitView {
@@ -50,6 +54,7 @@ fn closed_view(): CommitView {
     selected: 0,
     scroll: 0,
     lines: [],
+    starts: [],
     width: 0,
     detail: false,
   }
@@ -90,6 +95,14 @@ fn view_load(mut v: CommitView) {
   match j.finish() {
     Result.Ok(out) => {
       v.diff = git.parse_show(out)
+      v.lines = []
+      v.starts = []
+      for f in v.diff.files {
+        v.starts.push(v.lines.len)
+        for l in file_lines(f) {
+          v.lines.push(l)
+        }
+      }
       // Open on the first file rather than the message, which is mostly
       // the subject the log already shows.
       v.selected = if v.diff.files.len > 0 { 1 } else { 0 }
@@ -99,10 +112,58 @@ fn view_load(mut v: CommitView) {
   }
 }
 
+// Selects the message, 0, or a file, scrolling the diff to its heading.
 fn select(mut v: CommitView, i: i64) {
   v.selected = clamp(i, 0, v.diff.files.len)
-  v.scroll = 0
-  v.lines = if v.selected == 0 { [] } else { view_lines(v.diff.files[v.selected - 1]) }
+  v.scroll = if v.selected == 0 { 0 } else { row_of_line(view_rows(v), v.starts[v.selected - 1]) }
+}
+
+// A file's heading and its lines, or a line saying why it has none.
+fn file_lines(f: git.FileDiff): Vec[ViewLine] {
+  return diff_lines(status_letter(f.status) + " " + f.path(), f)
+}
+
+// A heading of `title` and the file's counts, and its lines, or a line
+// saying why it has none. A line of the file is at its index in `f.lines`
+// plus one.
+fn diff_lines(title: String, f: git.FileDiff): Vec[ViewLine] {
+  let counts = if f.binary { "" } else { "  +" + f.added.str() + " -" + f.removed.str() }
+  var out = [heading_line(title + counts)]
+  let lines = view_lines(f)
+  if f.binary || lines.len == 0 {
+    out.push(note_line(if f.binary { "Binary file" } else { "No changes to the contents" }))
+  }
+  for l in lines {
+    out.push(l)
+  }
+  return out
+}
+
+fn heading_line(text: String): ViewLine {
+  return ViewLine { kind: git.LineKind.Context, old_no: 0, new_no: 0, text: text, spans: [], heading: true }
+}
+
+// A dim line under a heading.
+fn note_line(text: String): ViewLine {
+  return ViewLine { kind: git.LineKind.NoNewline, old_no: 0, new_no: 0, text: text, spans: [] }
+}
+
+// The diff's rows, wrapped to the pane it is drawn in.
+fn view_rows(v: CommitView): Vec[DiffRow] {
+  return pane_rows(v.lines, v.width, panes(v.width, v.detail).pane)
+}
+
+// The file whose lines are at the top of the diff, from 1.
+fn file_at(v: CommitView, rows: Vec[DiffRow]): i64 {
+  if v.scroll >= rows.len {
+    return v.diff.files.len
+  }
+  let line = rows[v.scroll].line
+  var f: i64 = 1
+  while f < v.starts.len && v.starts[f] <= line {
+    f += 1
+  }
+  return f
 }
 
 const TAB = 4
@@ -226,9 +287,21 @@ fn view_mouse(mut v: CommitView, kind: MouseKind, x: i64, y: i64, w: i64, page: 
   }
 }
 
+// Scrolls the message, or the diff, where the file selected is the one
+// at the top. The diff goes on until its last file's heading is at the top.
 fn scroll(mut v: CommitView, by: i64, page: i64) {
-  let total = if v.selected == 0 { message_rows(v, v.width).len } else { v.lines.len }
-  v.scroll = clamp(v.scroll + by, 0, total - page)
+  if v.selected == 0 {
+    let total = message_rows(v, message_width(v.width, v.detail)).len
+    v.scroll = clamp(v.scroll + by, 0, total - page)
+    return
+  }
+  let rows = view_rows(v)
+  var most = rows.len - page
+  if v.starts.len > 0 {
+    most = max(most, row_of_line(rows, v.starts[v.starts.len - 1]))
+  }
+  v.scroll = clamp(v.scroll + by, 0, most)
+  v.selected = file_at(v, rows)
 }
 
 // The message's lines wrapped to `width`, using its last column too, as
@@ -276,7 +349,7 @@ fn list_width(w: i64): i64 {
 // Below this width, a view with a list shows either the list or what is
 // selected in it, across the screen, rather than both side by side, and
 // diffs have a narrower margin.
-const NARROW = 80
+const NARROW = 100
 
 fn narrow(w: i64): bool {
   return w < NARROW
@@ -315,7 +388,7 @@ fn draw_view(mut b: term.Buffer, v: CommitView) {
   b.fill(0, 0, w, 1, bar)
   let x = b.put(1, 0, w, v.commit.id[..min(8, v.commit.id.len)], with_bold(with_bg(fg(TAG), BAR)))
   let p = panes(w, v.detail)
-  // With only the diff shown, the top bar says which file it is.
+  // With only the diff shown, the top bar says which file is at its top.
   let title = if p.list == 0 && v.selected > 0 { v.diff.files[v.selected - 1].path() } else { v.commit.subject }
   b.put(x + 2, 0, w - 1, title, bar)
 
@@ -339,18 +412,13 @@ fn draw_view(mut b: term.Buffer, v: CommitView) {
       b.put(x0 + 1, row + 1, w, rows[i].text, style)
     }
   } else {
-    let f = v.diff.files[v.selected - 1]
-    if f.binary {
-      b.put(x0 + 1, 1, w, "Binary file", fg(DIM))
-    } else if v.lines.len == 0 {
-      b.put(x0 + 1, 1, w, "No changes to the contents", fg(DIM))
-    }
+    let rows = pane_rows(v.lines, w, x0)
     for row in 0..body_h {
       let i = v.scroll + row
-      if i >= v.lines.len {
+      if i >= rows.len {
         break
       }
-      draw_line(mut b, v.lines[i], x0, row + 1, narrow(w))
+      draw_row(mut b, v.lines[rows[i].line], rows[i], x0, row + 1, narrow(w))
     }
   }
 
@@ -447,13 +515,65 @@ fn status_colour(s: git.FileStatus): Color {
   }
 }
 
-// Draws a line of a diff from column `x0`, which is left for marks, and
-// returns the column after its text. A compact line, for a narrow screen,
-// has one line number, the new one or a removed line's old one, and no
-// `+` or `-`, which its colour already shows; a hunk's heading is cut down
-// to where it starts and the code it is in.
-fn draw_line(mut b: term.Buffer, l: ViewLine, x0: i64, y: i64, compact: bool): i64 {
+// A row of a diff as drawn: part of line `line`, the bytes of its text
+// from `start` up to `end`.
+struct DiffRow {
+  line: i64
+  start: i64
+  end: i64
+}
+
+// The columns a diff line's margin takes before its text: line numbers,
+// and a `+` or `-` when it is not compact.
+fn margin(compact: bool): i64 {
+  return if compact { 6 } else { 13 }
+}
+
+// The rows `lines` take with their text wrapped to `room` columns, at a
+// space when there is one. A hunk's heading is not wrapped, but cut off.
+fn diff_rows(lines: Vec[ViewLine], room: i64): Vec[DiffRow] {
+  var out: Vec[DiffRow] = []
+  for i, l in lines {
+    if l.heading || l.kind == git.LineKind.Hunk || l.kind == git.LineKind.NoNewline || room < 2 {
+      out.push(DiffRow { line: i, start: 0, end: l.text.len })
+      continue
+    }
+    // `wrap` keeps a column free for a cursor, which a diff has no need of.
+    for r in wrap(l.text, room + 1) {
+      out.push(DiffRow { line: i, start: r.start, end: r.end })
+    }
+  }
+  return out
+}
+
+// The rows of a diff drawn in a pane from column `x0` on a screen `w` wide.
+fn pane_rows(lines: Vec[ViewLine], w: i64, x0: i64): Vec[DiffRow] {
+  return diff_rows(lines, w - x0 - margin(narrow(w)))
+}
+
+// The first row of line `line`.
+fn row_of_line(rows: Vec[DiffRow], line: i64): i64 {
+  for i, r in rows {
+    if r.line >= line {
+      return i
+    }
+  }
+  return rows.len
+}
+
+// Draws a row of a diff from column `x0`, which is left for marks, and
+// returns the column after its text. The line's numbers are on its first
+// row only. A compact line, for a narrow screen, has one line number, the
+// new one or a removed line's old one, and no `+` or `-`, which its colour
+// already shows; a hunk's heading is cut down to where it starts and the
+// code it is in.
+fn draw_row(mut b: term.Buffer, l: ViewLine, r: DiffRow, x0: i64, y: i64, compact: bool): i64 {
   let w = b.width
+  if l.heading {
+    let style = with_bold(with_bg(fg(TEXT), SELECTED))
+    b.fill(x0, y, w - x0, 1, style)
+    return b.put(x0 + 1, y, w, l.text, style)
+  }
   let bg = match l.kind {
     git.LineKind.Added => ADDED_BG
     git.LineKind.Removed => REMOVED_BG
@@ -468,11 +588,12 @@ fn draw_line(mut b: term.Buffer, l: ViewLine, x0: i64, y: i64, compact: bool): i
     return b.put(x0 + 1, y, w, text, fg(if l.kind == git.LineKind.Hunk { HUNK } else { DIM }))
   }
   let nums = with_fg(base, DIM)
-  var x = x0 + 13
-  if compact {
+  var x = x0 + margin(compact)
+  if r.start > 0 {
+    // The rest of a line that wraps.
+  } else if compact {
     let n = if l.kind == git.LineKind.Removed { l.old_no } else { l.new_no }
     b.put(x0 + 1, y, w, number(n), nums)
-    x = x0 + 6
   } else {
     b.put(x0 + 1, y, w, number(l.old_no), nums)
     b.put(x0 + 6, y, w, number(l.new_no), nums)
@@ -483,17 +604,23 @@ fn draw_line(mut b: term.Buffer, l: ViewLine, x0: i64, y: i64, compact: bool): i
     }
     b.put(x0 + 11, y, w, sign, nums)
   }
-  // The text, in runs: plain between the highlighted spans.
-  var at: i64 = 0
+  // The row's text, in runs: plain between the parts of highlighted spans
+  // in it.
+  var at = r.start
   for s in l.spans {
-    if s.start > at {
-      x = b.put(x, y, w, l.text[at..s.start], base)
+    let from = max(s.start, r.start)
+    let to = min(s.end, r.end)
+    if to <= from {
+      continue
     }
-    x = b.put(x, y, w, l.text[s.start..s.end], with_fg(base, kind_colour(s.kind)))
-    at = s.end
+    if from > at {
+      x = b.put(x, y, w, l.text[at..from], base)
+    }
+    x = b.put(x, y, w, l.text[from..to], with_fg(base, kind_colour(s.kind)))
+    at = to
   }
-  if at < l.text.len {
-    x = b.put(x, y, w, l.text[at..], base)
+  if at < r.end {
+    x = b.put(x, y, w, l.text[at..r.end], base)
   }
   return x
 }

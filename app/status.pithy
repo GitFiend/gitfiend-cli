@@ -31,12 +31,26 @@ struct StatusView {
   status: git.Status
   rows: Vec[Row]
   selected: i64
+  // The diff of every file, loaded one at a time by `diff_job`, for the
+  // entry `loading`, the selected file first. A diff kept from before a
+  // reload is shown until it is loaded again: `fresh` says which are of
+  // the current status. A fresh `None` is a file git shows no diff of.
   diff_job: Option[git.Job]
+  loading: i64
+  diffs: Vec[Option[git.FileDiff]]
+  fresh: Vec[bool]
   // Whether the diff of the selected file is loaded, and it.
   has_file: bool
   file: git.FileDiff
+  // Every file's lines, each file under a heading, starting at its entry's
+  // index in `starts`, as made for the files of `paths`.
   lines: Vec[ViewLine]
+  starts: Vec[i64]
+  paths: Vec[String]
+  // The first row of the diff shown, as wrapped to `screen_w`, the
+  // screen's width.
   scroll: i64
+  screen_w: i64
   // Keys go to the diff, to pick hunks to leave out, rather than the list.
   in_diff: bool
   hunk: i64
@@ -62,10 +76,16 @@ fn closed_status(): StatusView {
     rows: [],
     selected: 0,
     diff_job: Option.None,
+    loading: -1,
+    diffs: [],
+    fresh: [],
     has_file: false,
     file: git.parse_diff("diff --git a/x b/x")[0],
     lines: [],
+    starts: [],
+    paths: [],
     scroll: 0,
+    screen_w: 0,
     in_diff: false,
     hunk: 0,
     msg: editor(""),
@@ -250,6 +270,7 @@ fn status_load(mut v: StatusView) {
     v.job = Option.None
     match j.finish() {
       Result.Ok(out) => {
+        let old = v.status
         v.status = git.parse_status(out)
         var paths: Vec[String] = []
         for e in v.status.entries {
@@ -257,6 +278,8 @@ fn status_load(mut v: StatusView) {
         }
         keep_changed(mut v.sel, paths)
         save_selection(mut v)
+        keep_diffs(mut v, old)
+        build_lines(mut v)
         build_rows(mut v)
       }
       Result.Err(message) => v.message = message
@@ -270,22 +293,167 @@ fn status_load(mut v: StatusView) {
   if diff_done {
     let Option.Some(j) = v.diff_job else { return }
     v.diff_job = Option.None
-    match j.finish_diff() {
-      Result.Ok(out) => {
-        let files = git.parse_diff(out.utf8_lossy())
-        v.has_file = files.len > 0
-        if v.has_file {
-          v.file = files[0]
-          v.lines = view_lines(v.file)
-          if parts_allowed(v) {
-            keep_hunks(mut v.sel, v.file.path(), v.file.hunk_keys())
+    let e = v.loading
+    v.loading = -1
+    if e >= 0 && e < v.diffs.len {
+      v.fresh[e] = true
+      match j.finish_diff() {
+        Result.Ok(out) => {
+          let files = git.parse_diff(out.utf8_lossy())
+          v.diffs[e] = if files.len > 0 { Option.Some(files[0]) } else { Option.None }
+          if files.len > 0 && parts_allowed_for(v.status.entries[e], files[0]) {
+            keep_hunks(mut v.sel, files[0].path(), files[0].hunk_keys())
             save_selection(mut v)
           }
         }
-        v.hunk = clamp(v.hunk, 0, hunk_count(v) - 1)
-        show_hunk(mut v)
+        Result.Err(message) => v.message = message
       }
-      Result.Err(message) => v.message = message
+      build_lines(mut v)
+      sync_file(mut v)
+      v.hunk = clamp(v.hunk, 0, max(hunk_count(v) - 1, 0))
+    } else {
+      j.cancel()
+    }
+  }
+  load_next(mut v)
+}
+
+// After a reload, keeps each file's diff from before, until it is loaded
+// again.
+fn keep_diffs(mut v: StatusView, old: git.Status) {
+  match v.diff_job {
+    Option.Some(j) => j.cancel()
+    Option.None => {}
+  }
+  v.diff_job = Option.None
+  v.loading = -1
+  var diffs: Vec[Option[git.FileDiff]] = []
+  var fresh: Vec[bool] = []
+  for e in v.status.entries {
+    var d: Option[git.FileDiff] = Option.None
+    for i in 0..old.entries.len {
+      if i < v.diffs.len && old.entries[i].path == e.path {
+        d = v.diffs[i]
+      }
+    }
+    diffs.push(d)
+    fresh.push(false)
+  }
+  v.diffs = diffs
+  v.fresh = fresh
+}
+
+// Starts loading the next diff not yet loaded: the selected file's, or
+// else the first.
+fn load_next(mut v: StatusView) {
+  match v.diff_job {
+    Option.Some(_) => return
+    Option.None => {}
+  }
+  var e = selected_index(v)
+  if e < 0 || e >= v.fresh.len || v.fresh[e] {
+    e = -1
+    for i in 0..v.fresh.len {
+      if e < 0 && !v.fresh[i] {
+        e = i
+      }
+    }
+  }
+  if e < 0 {
+    return
+  }
+  match git.start_file_diff(v.repo, v.status, v.status.entries[e]) {
+    Result.Ok(j) => {
+      v.diff_job = Option.Some(j)
+      v.loading = e
+    }
+    Result.Err(err) => {
+      v.message = "cannot run git: " + err.message
+      v.fresh[e] = true
+    }
+  }
+}
+
+// Makes the lines of every file, keeping the file at the top of the diff,
+// and how far into it, where it is as the files above it change.
+fn build_lines(mut v: StatusView) {
+  let old_rows = status_rows(v)
+  var anchor = ""
+  var into: i64 = 0
+  if v.scroll < old_rows.len && v.starts.len > 0 {
+    let e = entry_of_line(v, old_rows[v.scroll].line)
+    anchor = v.paths[e]
+    into = v.scroll - row_of_line(old_rows, v.starts[e])
+  }
+  v.lines = []
+  v.starts = []
+  v.paths = []
+  for i in 0..v.status.entries.len {
+    let e = v.status.entries[i]
+    v.starts.push(v.lines.len)
+    v.paths.push(e.path)
+    for l in entry_lines(e, v.diffs[i], v.fresh[i]) {
+      v.lines.push(l)
+    }
+  }
+  let rows = status_rows(v)
+  for i in 0..v.paths.len {
+    if anchor.len > 0 && v.paths[i] == anchor {
+      v.scroll = clamp(row_of_line(rows, v.starts[i]) + into, 0, max(rows.len - 1, 0))
+    }
+  }
+}
+
+// An entry's heading and the lines of its diff, or what it has instead.
+fn entry_lines(e: git.Entry, d: Option[git.FileDiff], fresh: bool): Vec[ViewLine] {
+  var title = term.char_str(e.letter() as u32) + " "
+  title += if e.kind == git.EntryKind.Renamed { e.orig_path + " → " + e.path } else { e.path }
+  return match d {
+    Option.Some(f) => diff_lines(title, f)
+    Option.None => [heading_line(title), note_line(if fresh { "No changes to the contents" } else { "Loading…" })]
+  }
+}
+
+// The entry whose lines `line` is one of.
+fn entry_of_line(v: StatusView, line: i64): i64 {
+  var e: i64 = 0
+  while e + 1 < v.starts.len && v.starts[e + 1] <= line {
+    e += 1
+  }
+  return e
+}
+
+// The selected file's entry, or -1 on the message.
+fn selected_index(v: StatusView): i64 {
+  if v.selected < 0 || v.selected >= v.rows.len {
+    return -1
+  }
+  return max(v.rows[v.selected].entry, -1)
+}
+
+// Makes `file` the selected file's diff, if it is loaded.
+fn sync_file(mut v: StatusView) {
+  v.has_file = false
+  let e = selected_index(v)
+  if e >= 0 && e < v.diffs.len {
+    match v.diffs[e] {
+      Option.Some(f) => {
+        v.file = f
+        v.has_file = true
+      }
+      Option.None => {}
+    }
+  }
+}
+
+// Selects the file of entry `e`.
+fn select_entry(mut v: StatusView, e: i64) {
+  for i in 0..v.rows.len {
+    if v.rows[i].entry == e && i != v.selected {
+      v.selected = i
+      v.keep_path = v.status.entries[e].path
+      v.hunk = 0
+      sync_file(mut v)
     }
   }
 }
@@ -318,7 +486,6 @@ fn build_rows(mut v: StatusView) {
 fn select_row(mut v: StatusView, by: i64) {
   if v.rows.len == 0 {
     v.has_file = false
-    v.lines = []
     return
   }
   var i = clamp(v.selected + by, 0, v.rows.len - 1)
@@ -333,39 +500,25 @@ fn select_row(mut v: StatusView, by: i64) {
       i += 1
     }
   }
-  let changed = i != v.selected || !v.has_file
+  if i != v.selected {
+    v.hunk = 0
+  }
   v.selected = i
   let r = v.rows[i]
+  sync_file(mut v)
   if r.entry == MESSAGE {
-    match v.diff_job {
-      Option.Some(j) => j.cancel()
-      Option.None => {}
-    }
-    v.diff_job = Option.None
-    v.has_file = false
-    v.lines = []
     v.in_diff = false
     v.keep_path = ""
     return
   }
   v.editing = false
   v.keep_path = v.status.entries[r.entry].path
-  if changed || by == 0 {
-    load_diff(mut v)
+  // Scroll to the file's heading, unless it is already the file at the top.
+  let rows = status_rows(v)
+  if r.entry < v.starts.len && (v.scroll >= rows.len || entry_of_line(v, rows[v.scroll].line) != r.entry) {
+    v.scroll = row_of_line(rows, v.starts[r.entry])
   }
-}
-
-fn load_diff(mut v: StatusView) {
-  match v.diff_job {
-    Option.Some(j) => j.cancel()
-    Option.None => {}
-  }
-  v.diff_job = Option.None
-  let r = v.rows[v.selected]
-  match git.start_file_diff(v.repo, v.status, v.status.entries[r.entry]) {
-    Result.Ok(j) => v.diff_job = Option.Some(j)
-    Result.Err(e) => v.message = "cannot run git: " + e.message
-  }
+  load_next(mut v)
 }
 
 fn selected_entry(v: StatusView): Option[git.Entry] {
@@ -379,12 +532,63 @@ fn hunk_count(v: StatusView): i64 {
   return if v.has_file { v.file.hunks().len } else { 0 }
 }
 
-// Scrolls so that the selected hunk starts near the top.
+// Scrolls so that the selected hunk starts near the top, or the selected
+// file's heading is at the top when it has no hunks.
 fn show_hunk(mut v: StatusView) {
-  if !v.in_diff || hunk_count(v) == 0 {
+  let e = selected_index(v)
+  if e < 0 || e >= v.starts.len {
     return
   }
-  v.scroll = clamp(v.file.hunks()[v.hunk] - 2, 0, v.lines.len)
+  let rows = status_rows(v)
+  let top = row_of_line(rows, v.starts[e])
+  let at = if hunk_count(v) > 0 { max(top, row_of_line(rows, hunk_line(v, e, v.hunk)) - 2) } else { top }
+  v.scroll = clamp(at, 0, rows.len)
+}
+
+// The line in `lines` of hunk `h` of entry `e`'s diff.
+fn hunk_line(v: StatusView, e: i64, h: i64): i64 {
+  return v.starts[e] + 1 + v.file.hunks()[h]
+}
+
+// Moves to the next or previous hunk, on into the next or previous file.
+fn move_hunk(mut v: StatusView, by: i64) {
+  let h = v.hunk + by
+  if h >= 0 && h < hunk_count(v) {
+    v.hunk = h
+  } else {
+    let e = selected_index(v) + by
+    if e < 0 || e >= v.status.entries.len {
+      return
+    }
+    select_entry(mut v, e)
+    v.hunk = if by > 0 { 0 } else { max(hunk_count(v) - 1, 0) }
+  }
+  show_hunk(mut v)
+}
+
+// After a scroll, selects the file at the top of the diff, and in its
+// hunks the one at the top.
+fn follow_top(mut v: StatusView) {
+  let rows = status_rows(v)
+  if v.scroll >= rows.len || v.starts.len == 0 {
+    return
+  }
+  let e = entry_of_line(v, rows[v.scroll].line)
+  select_entry(mut v, e)
+  if v.in_diff && hunk_count(v) > 0 {
+    var h: i64 = 0
+    for i in 0..hunk_count(v) {
+      if row_of_line(rows, hunk_line(v, e, i)) <= v.scroll + 2 {
+        h = i
+      }
+    }
+    v.hunk = h
+  }
+}
+
+// The rows of the diff, wrapped to the pane it is drawn in.
+fn status_rows(v: StatusView): Vec[DiffRow] {
+  return pane_rows(v.lines, v.screen_w, panes(v.screen_w, status_detail(v)).pane)
 }
 
 // ---- leaving changes out ----
@@ -399,11 +603,16 @@ fn can_leave_out(mut v: StatusView): bool {
   return true
 }
 
-// Whether the selected file's hunks can be left out one by one: a changed
-// text file with more than one. A new, deleted or renamed file goes whole.
+// Whether the selected file's hunks can be left out one by one.
 fn parts_allowed(v: StatusView): bool {
   let Option.Some(e) = selected_entry(v) else { return false }
-  return e.kind == git.EntryKind.Changed && v.has_file && v.file.status == git.FileStatus.Modified && hunk_count(v) > 1
+  return v.has_file && parts_allowed_for(e, v.file)
+}
+
+// Whether a file's hunks can be left out one by one: a changed text file
+// with more than one. A new, deleted or renamed file goes whole.
+fn parts_allowed_for(e: git.Entry, f: git.FileDiff): bool {
+  return e.kind == git.EntryKind.Changed && f.status == git.FileStatus.Modified && f.hunks().len > 1
 }
 
 // Leaves out the selected file, or puts it back.
@@ -489,9 +698,9 @@ fn list_key(mut v: StatusView, k: KeyEvent): Action {
   return Action.Nothing
 }
 
-// Moves the keys to the selected file's hunks, if it has any.
+// Moves the keys to the selected file's hunks.
 fn open_hunks(mut v: StatusView) {
-  if hunk_count(v) > 0 {
+  if selected_index(v) >= 0 {
     v.in_diff = true
     v.hunk = 0
     show_hunk(mut v)
@@ -501,14 +710,8 @@ fn open_hunks(mut v: StatusView) {
 fn diff_key(mut v: StatusView, k: KeyEvent): Action {
   match k.key {
     Key.Esc | Key.Tab | Key.Char('h') | Key.Left | Key.Char('q') => v.in_diff = false
-    Key.Char('j') | Key.Down => {
-      v.hunk = clamp(v.hunk + 1, 0, hunk_count(v) - 1)
-      show_hunk(mut v)
-    }
-    Key.Char('k') | Key.Up => {
-      v.hunk = clamp(v.hunk - 1, 0, hunk_count(v) - 1)
-      show_hunk(mut v)
-    }
+    Key.Char('j') | Key.Down => move_hunk(mut v, 1)
+    Key.Char('k') | Key.Up => move_hunk(mut v, -1)
     Key.Char(' ') | Key.Enter => toggle_selected_hunk(mut v)
     _ => {}
   }
@@ -557,8 +760,16 @@ fn status_mouse(mut v: StatusView, kind: MouseKind, x: i64, y: i64, w: i64, page
   }
 }
 
+// Scrolls the diff, which goes on until its last file's heading is at the
+// top, and selects the file at the top.
 fn scroll_status(mut v: StatusView, by: i64, page: i64) {
-  v.scroll = clamp(v.scroll + by, 0, v.lines.len - page)
+  if on_message(v) || v.starts.len == 0 {
+    return
+  }
+  let rows = status_rows(v)
+  let end = max(rows.len - page, row_of_line(rows, v.starts[v.starts.len - 1]))
+  v.scroll = clamp(v.scroll + by, 0, end)
+  follow_top(mut v)
 }
 
 // ---- drawing ----
@@ -571,9 +782,10 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
   b.fill(0, 0, w, 1, bar)
   var x = b.put(1, 0, w, "Changes", with_bold(bar))
   let s = v.status
-  if narrow(w) && v.in_diff && v.has_file {
+  let shown = selected_entry(v)
+  if narrow(w) && v.in_diff && shown.is_some() {
     // With only the diff shown, the top bar says which file it is.
-    x = b.put(x + 2, 0, w - 1, v.file.path(), bar)
+    x = b.put(x + 2, 0, w - 1, shown.unwrap().path, bar)
   } else {
     x = draw_parts(mut b, x + 2, branch_sync(s))
   }
@@ -602,29 +814,46 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
     // The pane is hidden.
   } else if on_message(v) {
     draw_message(mut b, v, x0 + 1, body_h)
-  } else if v.has_file {
-    if v.file.binary {
-      b.put(x0 + 1, 1, w, "Binary file", fg(DIM))
-    }
-    let hunk_at = if v.in_diff && hunk_count(v) > 0 { v.file.hunks()[v.hunk] } else { -1 }
-    let path = v.file.path()
+  } else if v.lines.len > 0 {
+    let e_sel = selected_index(v)
+    let hunk_at = if v.in_diff && hunk_count(v) > 0 && e_sel >= 0 { hunk_line(v, e_sel, v.hunk) } else { -1 }
     let marks = v.op == git.Operation.Nothing
+    var path = ""
+    var diff: Option[git.FileDiff] = Option.None
+    var base: i64 = 0
     var in_hunk = false
     var out = false
-    for i in 0..v.scroll + body_h {
-      if i >= v.lines.len {
+    let rows = pane_rows(v.lines, w, x0)
+    // From the heading of the file at the top, for its hunks' marks.
+    var first: i64 = 0
+    if v.scroll < rows.len {
+      first = row_of_line(rows, v.starts[entry_of_line(v, rows[v.scroll].line)])
+    }
+    for i in first..v.scroll + body_h {
+      if i >= rows.len {
         break
       }
-      let l = v.lines[i]
-      if l.kind == git.LineKind.Hunk {
-        in_hunk = i == hunk_at
-        out = marks && hunk_left_out(v.sel, path, v.file.hunk_key(i))
+      let r = rows[i]
+      let l = v.lines[r.line]
+      if l.heading {
+        let e = entry_of_line(v, r.line)
+        path = v.status.entries[e].path
+        diff = v.diffs[e]
+        base = v.starts[e] + 1
+        in_hunk = false
+        out = false
+      } else if l.kind == git.LineKind.Hunk {
+        in_hunk = r.line == hunk_at
+        out = marks && match diff {
+          Option.Some(f) => hunk_left_out(v.sel, path, f.hunk_key(r.line - base))
+          Option.None => false
+        }
       }
       if i < v.scroll {
         continue
       }
       let y = i - v.scroll + 1
-      let end = draw_line(mut b, l, x0, y, narrow(w))
+      let end = draw_row(mut b, l, r, x0, y, narrow(w))
       if in_hunk {
         b.put(x0, y, x0 + 1, "▌", fg(TAG))
       } else if out {
@@ -632,6 +861,13 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
       }
       if out && l.kind == git.LineKind.Hunk {
         b.put(end + 1, y, w, "left out", with_bold(fg(DIM)))
+      }
+      if l.heading && marks {
+        let inc = inclusion(v.sel, path)
+        if inc != Inclusion.Whole {
+          let what = if inc == Inclusion.LeftOut { "left out" } else { "partly left out" }
+          b.put(end + 2, y, w, what, with_bold(with_bg(fg(DIM), SELECTED)))
+        }
       }
     }
   }

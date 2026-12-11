@@ -1,4 +1,5 @@
-import "gitfiend/term" { Key }
+import "gitfiend/git"
+import "gitfiend/term" { Key, KeyEvent }
 
 @test fn ages() {
   let now: i64 = 1000000000
@@ -88,4 +89,127 @@ import "gitfiend/term" { Key }
   assert_eq(short_hunk("@@ -99,6 +99,13 @@ struct App"), "── 99 struct App")
   assert_eq(short_hunk("@@ -1 +1,2 @@"), "── 1")
   assert_eq(short_hunk("not a heading"), "not a heading")
+}
+
+fn view_line(kind: git.LineKind, text: String): ViewLine {
+  return ViewLine { kind: kind, old_no: 1, new_no: 1, text: text, spans: [] }
+}
+
+@test fn long_diff_lines_wrap() {
+  let lines = [
+    view_line(git.LineKind.Hunk, "@@ -1,2 +1,2 @@ a heading longer than the room"),
+    view_line(git.LineKind.Added, "let total = first + second"),
+    view_line(git.LineKind.Context, "short"),
+  ]
+  let rows = diff_rows(lines, 12)
+  // The heading is cut off, not wrapped; the added line wraps at spaces.
+  assert_eq(rows.len, 5)
+  assert(rows[1] == DiffRow { line: 1, start: 0, end: 12 })
+  assert(rows[2] == DiffRow { line: 1, start: 12, end: 20 })
+  assert(rows[3] == DiffRow { line: 1, start: 20, end: 26 })
+  assert_eq(row_of_line(rows, 2), 4)
+  // Too little room: nothing wraps.
+  assert_eq(diff_rows(lines, 1).len, 3)
+}
+
+@test fn a_wrapped_row_has_no_numbers() {
+  var b = term.buffer(30, 2)
+  let l = view_line(git.LineKind.Added, "let total = first + second")
+  let rows = diff_rows([l], 30 - 6)
+  assert_eq(rows.len, 2)
+  draw_row(mut b, l, rows[0], 0, 0, true)
+  draw_row(mut b, l, rows[1], 0, 1, true)
+  assert_eq(row_text(b, 0), "    1 let total = first +")
+  assert_eq(row_text(b, 1), "      second")
+}
+
+fn row_text(b: term.Buffer, y: i64): String {
+  var out = ""
+  for x in 0..b.width {
+    out += term.char_str(b.cell(x, y).ch)
+  }
+  return out.trim_end()
+}
+
+// A commit view of two files, as loaded, on a screen 120 wide.
+fn two_files(): CommitView {
+  var v = closed_view()
+  v.open = true
+  v.width = 120
+  v.diff.files = git.parse_diff("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n one\n+two\n three\ndiff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old\n+new")
+  for f in v.diff.files {
+    v.starts.push(v.lines.len)
+    for l in file_lines(f) {
+      v.lines.push(l)
+    }
+  }
+  return v
+}
+
+@test fn the_diff_scrolls_on_through_every_file() {
+  var v = two_files()
+  // a.txt: its heading, the hunk's and three lines; then b.txt's.
+  assert_eq(v.starts, [0, 5])
+  assert(v.lines[5].heading)
+  select(mut v, 1)
+  assert_eq(v.scroll, 0)
+  // Scrolling past a.txt selects b.txt, which can reach the top though
+  // the rest is shorter than a page.
+  scroll(mut v, 5, 20)
+  assert_eq(v.selected, 2)
+  assert_eq(v.scroll, 5)
+  scroll(mut v, 10, 20)
+  assert_eq(v.scroll, 5)
+  scroll(mut v, -1, 20)
+  assert_eq(v.selected, 1)
+  // Selecting a file goes to its heading.
+  select(mut v, 2)
+  assert_eq(v.scroll, 5)
+}
+
+// A status view of two changed files, a.txt with two hunks and b.txt with
+// one, their diffs loaded, on a screen 120 wide.
+fn two_changes(): StatusView {
+  var v = closed_status()
+  v.open = true
+  v.screen_w = 120
+  v.status = git.parse_status("1 .M N... 100644 100644 100644 0 0 a.txt\x001 .M N... 100644 100644 100644 0 0 b.txt\x00".bytes())
+  let files = git.parse_diff("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n one\n+two\n three\n@@ -9 +10 @@\n-nine\n+ten\ndiff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old\n+new")
+  for f in files {
+    v.diffs.push(Option.Some(f))
+    v.fresh.push(true)
+  }
+  v.selected = 2
+  build_lines(mut v)
+  build_rows(mut v)
+  return v
+}
+
+@test fn the_changes_scroll_on_through_every_file() {
+  var v = two_changes()
+  assert_eq(v.status.entries.len, 2)
+  // a.txt: its heading, two hunks of three and two lines; then b.txt's.
+  assert_eq(v.starts, [0, 8])
+  assert_eq(v.selected, 2)
+  assert_eq(v.scroll, 0)
+  scroll_status(mut v, 8, 20)
+  assert_eq(v.selected, 3)
+  assert_eq(v.file.path(), "b.txt")
+  scroll_status(mut v, -1, 20)
+  assert_eq(v.selected, 2)
+  // The hunk keys go on from a.txt's last hunk to b.txt's.
+  open_hunks(mut v)
+  assert_eq(v.scroll, 0)
+  status_key(mut v, KeyEvent { key: Key.Char('j'), ctrl: false, alt: false, shift: false }, 20)
+  assert_eq(v.hunk, 1)
+  status_key(mut v, KeyEvent { key: Key.Char('j'), ctrl: false, alt: false, shift: false }, 20)
+  assert_eq(v.selected, 3)
+  assert_eq(v.hunk, 0)
+  assert_eq(v.scroll, 8)
+  status_key(mut v, KeyEvent { key: Key.Char('k'), ctrl: false, alt: false, shift: false }, 20)
+  assert_eq(v.selected, 2)
+  assert_eq(v.hunk, 1)
+  // Scrolling picks the hunk at the top.
+  scroll_status(mut v, -10, 20)
+  assert_eq(v.hunk, 0)
 }
