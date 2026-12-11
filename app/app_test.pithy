@@ -60,6 +60,19 @@ import "gitfiend/term" { Key, KeyEvent }
   assert(b.targets.len == 1)
 }
 
+@test fn the_way_back_is_a_button_at_the_left() {
+  var b = term.buffer(40, 5)
+  draw_bar(mut b, "", DIM, [hint("a", "one", Key.Char('a')), back("files")])
+  // " ‹ files " takes columns 0 to 8, and the hints start after a space.
+  let Option.Some(t) = b.target_at(0, 4) else { assert(false) }
+  assert(t.key.key == Key.Esc)
+  assert(b.target_at(8, 4).is_some())
+  let Option.Some(a) = b.target_at(11, 4) else { assert(false) }
+  assert(a.key.key == Key.Char('a'))
+  // It is in the menu, but not among the bar's hints.
+  assert_eq(row_text(b, 4).find("esc"), Option.None)
+}
+
 @test fn a_commit_message_wraps() {
   var v = closed_view()
   v.commit.id = "abc"

@@ -433,17 +433,17 @@ fn view_hints(v: CommitView, w: i64): Vec[Hint] {
       info("j/k", "file"),
       menu_only("j", "next file", Key.Char('j')),
       menu_only("k", "previous file", Key.Char('k')),
-      hint("esc", "back", Key.Esc),
+      back("commits"),
     ]
   }
   if narrow(w) {
     return [
-      hint("esc", "files", Key.Esc),
       hint("j", "next", Key.Char('j')),
       hint("k", "previous", Key.Char('k')),
       info("space/b", "page"),
       menu_only("space", "next page", Key.Char(' ')),
       menu_only("b", "previous page", Key.Char('b')),
+      back("files"),
     ]
   }
   return [
@@ -454,7 +454,7 @@ fn view_hints(v: CommitView, w: i64): Vec[Hint] {
     menu_only("k", "previous file", Key.Char('k')),
     menu_only("space", "next page", Key.Char(' ')),
     menu_only("b", "previous page", Key.Char('b')),
-    hint("esc", "back", Key.Esc),
+    back("commits"),
   ]
 }
 

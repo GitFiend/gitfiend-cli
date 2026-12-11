@@ -876,12 +876,12 @@ fn draw_status(mut b: term.Buffer, v: StatusView) {
 }
 
 fn status_hints(v: StatusView, w: i64): Vec[Hint] {
-  let back = hint("esc", "back", Key.Esc)
+  let back = back("commits")
   let commit = hint("c", "commit", Key.Char('c'))
   // On a narrow screen, the hunks are where the diff is shown.
   let hunks = hint("tab", if narrow(w) { "diff" } else { "hunks" }, Key.Tab)
   if v.editing {
-    return [hint("esc", "done", Key.Esc), hint("enter", "new line", Key.Enter)]
+    return [hint("enter", "new line", Key.Enter), back_as("‹ done", "done")]
   }
   if on_message(v) {
     return [hint("enter", "write", Key.Enter), commit, back]
@@ -892,8 +892,8 @@ fn status_hints(v: StatusView, w: i64): Vec[Hint] {
       info("j/k", "hunk"),
       menu_only("j", "next hunk", Key.Char('j')),
       menu_only("k", "previous hunk", Key.Char('k')),
-      hint("tab", "files", Key.Tab),
       commit,
+      back("files"),
     ]
   }
   if v.op != git.Operation.Nothing {

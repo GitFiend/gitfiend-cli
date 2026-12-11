@@ -275,7 +275,7 @@ fn branches_hints(s: git.Status): Vec[Hint] {
     hint("r", "rebase onto", Key.Char('r')),
     hint("o", "show", Key.Char('o')),
   ]
-  return remote_hints(s, rest, hint("esc", "back", Key.Esc))
+  return remote_hints(s, rest, back("commits"))
 }
 
 fn draw_branch_row(mut b: term.Buffer, v: BranchesView, i: i64, y: i64) {

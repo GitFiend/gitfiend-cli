@@ -999,7 +999,8 @@ fn draw_bottom(mut b: term.Buffer, app: App) {
     Option.None => {
       if app.notice.len > 0 {
         b.fill(0, y, w, 1, bar)
-        b.put(1, y, menu_x(w) - 1, app.notice, with_bg(fg(if app.notice_error { ERROR } else { BRANCH }), BAR))
+        let x = draw_back_button(mut b, y, current_hints(app))
+        b.put(x, y, menu_x(w) - 1, app.notice, with_bg(fg(if app.notice_error { ERROR } else { BRANCH }), BAR))
         draw_menu_button(mut b, y, app.menu)
       }
     }
@@ -1165,6 +1166,9 @@ struct Hint {
   key: Option[Key]
   bar: bool = true
   menu: bool = true
+  // For the way back, the text of its button at the bar's left, in place
+  // of a place among the hints.
+  button: String = ""
 }
 
 fn hint(keys: String, label: String, k: Key): Hint {
@@ -1179,6 +1183,16 @@ fn info(keys: String, label: String): Hint {
 // An action spelled out in the menu, left off the bar for room.
 fn menu_only(keys: String, label: String, k: Key): Hint {
   return Hint { keys: keys, label: label, key: Option.Some(k), bar: false }
+}
+
+// The way back to `to`, by `esc` or the button at the bar's left, which is
+// in the same place in every view, though what it says changes.
+fn back(to: String): Hint {
+  return back_as("‹ " + to, "back to " + to)
+}
+
+fn back_as(button: String, label: String): Hint {
+  return Hint { keys: "esc", label: label, key: Option.Some(Key.Esc), bar: false, button: button }
 }
 
 // Opens and closes the menu; a tap on the menu's button sends it.
@@ -1207,7 +1221,9 @@ fn log_hints(app: App): Vec[Hint] {
     hint("i", "rebase -i", Key.Char('i')),
     menu_only("r", "reload", Key.Char('r')),
   ]
-  return remote_hints(app.changes, rest, hint("q", "quit", Key.Char('q')))
+  // Quitting is the log's way back, in the button at the bar's left.
+  let quit = Hint { keys: "q", label: "quit", key: Option.Some(Key.Char('q')), bar: false, button: "‹ quit" }
+  return remote_hints(app.changes, rest, quit)
 }
 
 // The keys `remote_key` handles, around the view's own `rest` and `last`:
@@ -1252,8 +1268,13 @@ fn menu_x(width: i64): i64 {
 // order and a ` · ` apart, before the menu's button. The rest are left out,
 // and are in the menu.
 fn place_hints(hints: Vec[Hint], width: i64): Vec[i64] {
+  return place_hints_from(hints, 1, width)
+}
+
+// The same, starting at column `x`.
+fn place_hints_from(hints: Vec[Hint], from: i64, width: i64): Vec[i64] {
   var xs: Vec[i64] = []
-  var x: i64 = 1
+  var x = from
   for h in hints {
     let start = if xs.len > 0 { x + 3 } else { x }
     let end = start + term.text_width(hint_text(h))
@@ -1266,29 +1287,46 @@ fn place_hints(hints: Vec[Hint], width: i64): Vec[i64] {
   return xs
 }
 
-// The bottom bar: `text` in `colour` when there is any, or else the hints
-// that fit, then the menu's button.
+// The bottom bar: the way back's button, if there is one, then `text` in
+// `colour` when there is any, or else the hints that fit, then the menu's
+// button.
 fn draw_bar(mut b: term.Buffer, text: String, colour: Color, hints: Vec[Hint]) {
   let y = b.height - 1
   b.fill(0, y, b.width, 1, with_bg(fg(TEXT), BAR))
+  let x = draw_back_button(mut b, y, hints)
   if text.len > 0 {
-    b.put(1, y, menu_x(b.width) - 1, text, with_bg(fg(colour), BAR))
+    b.put(x, y, menu_x(b.width) - 1, text, with_bg(fg(colour), BAR))
   } else {
-    draw_hints(mut b, y, hints)
+    draw_hints(mut b, x, y, hints)
   }
   draw_menu_button(mut b, y, false)
 }
 
-// The hints that fit on the bar on row `y`, each a target for its key, a
-// cell wider each side to be easier to hit.
-fn draw_hints(mut b: term.Buffer, y: i64, hints: Vec[Hint]) {
+// The button of the way back among `hints`, at the left of row `y`, if
+// there is one. Returns the column the rest of the bar starts at.
+fn draw_back_button(mut b: term.Buffer, y: i64, hints: Vec[Hint]): i64 {
+  for h in hints {
+    if h.button.len > 0 {
+      if let Option.Some(k) = h.key {
+        let end = b.put(0, y, menu_x(b.width), " " + h.button + " ", with_bold(with_bg(fg(TEXT), SELECTED)))
+        b.target(0, y, end, 1, k)
+        return end + 2
+      }
+    }
+  }
+  return 1
+}
+
+// The hints that fit on the bar on row `y`, from column `from`, each a
+// target for its key, a cell wider each side to be easier to hit.
+fn draw_hints(mut b: term.Buffer, from: i64, y: i64, hints: Vec[Hint]) {
   var shown: Vec[Hint] = []
   for h in hints {
     if h.bar {
       shown.push(h)
     }
   }
-  let xs = place_hints(shown, b.width)
+  let xs = place_hints_from(shown, from, b.width)
   let dim = with_bg(fg(DIM), BAR)
   for i, x in xs {
     let h = shown[i]
