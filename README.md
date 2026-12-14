@@ -11,9 +11,10 @@ cd some/repo && path/to/gitfiend
 
 | View | Keys |
 | --- | --- |
-| Log | `j`/`k` move, `enter` open a commit or the changes row, `s` changes, `b` branches, `n` new branch at the commit, `i` rebase the commits after it interactively, `r` reload, `q` quit |
+| Log | `j`/`k` move, `enter` open a commit or the changes row, `s` changes, `b` branches, `t` files, `n` new branch at the commit, `i` rebase the commits after it interactively, `r` reload, `q` quit |
 | Log and branches | `f` fetch, `p` pull, `P` push (setting an upstream the first time) |
 | Branches | `enter` check out, `n` new branch, `d` delete, `m` merge into the current branch, `r` rebase the current branch onto it, `o` show in the log, `esc` back |
+| Files | `j`/`k` move, `enter` open a directory, or on a narrow screen show a file, `space`/`b` page, `J`/`K` line, `g`/`G` top and bottom, `esc` up a directory |
 | Changes | `space` leave out a file or hunk, or put it back, `a`/`u` put back or leave out all, `tab` switch to hunks, `m` write the message (`esc` when done), `c` commit; after a stopped merge or rebase, `C` continue and `A` abort |
 
 The bottom bar shows the keys that fit. `?` or `F1`, or the `≡` button at its right, opens a menu of every action in the view; `j`/`k` and `enter` pick one, or press its key. The keys on the bar and the menu's items can be clicked or tapped. Every view has a button at the bar's left, `‹` and where it goes (`‹ commits`, `‹ files`, `‹ done`), which does what `esc` does: back one step. In the log it is `‹ quit`. Questions have `yes` and `no` buttons.
@@ -21,6 +22,8 @@ The bottom bar shows the keys that fit. `?` or `F1`, or the `≡` button at its 
 Some terminals on phones and tablets, such as Rex, send swipes as scrolling and do not send taps. Until gitfiend sees a click or a tap, with its release, a swipe that starts on a button (a key on the bar, `‹`, `≡`, a menu item, `yes` or `no`) presses it, and the rest of that swipe does nothing. To see what a terminal sends, run with `GITFIEND_INPUT_LOG=path`, which writes the bytes read to that file.
 
 Below 100 columns, the commit and changes views show either their list of files or a file's diff, across the screen. `enter` in a commit, or `tab` in the changes, shows the diff, as does a tap on the file already selected; `esc` goes back to the list. Diffs there show one line number, without `+` or `-`, and hunk headings are cut to where they start and the code they are in. The diff of a commit, or of the changes, is every file's, one after another, each under a heading: scrolling goes on from one file to the next, and the file selected is the one at the top. In a commit, `j`/`k` go to the next or previous file's heading; in the changes' hunks, they go on from a file's last hunk to the next file's first, and the hunk selected follows scrolling. At any width, a diff line too long for its pane wraps, at a space when there is one, with its line numbers on its first row only.
+
+The files view lists the files of `HEAD`, one directory at a time, directories first, and shows the file selected with its line numbers, highlighted. A tap on a directory opens it; the button at the bar's left goes up one, and from the top back to the log. Below 100 columns it shows the list or a file, as the commit view does, and there `j`/`k` go to the next or previous file in the directory. Binary files, submodules and files over 1 MB are not shown.
 
 When the working tree has changes, they are a row above the commits, with a line to the commit `HEAD` is on. It is selected and opened like a commit; `n` there makes a branch at `HEAD` that takes the changes along.
 

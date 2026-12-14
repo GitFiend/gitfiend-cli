@@ -1,0 +1,609 @@
+// The files view: the files of `HEAD`'s tree, one directory at a time, on
+// the left, and on the right the file selected, highlighted, with its line
+// numbers. On a narrow screen it shows either the list or the file, as the
+// commit view does. Going back goes up a directory, and from the top back
+// to the log.
+
+import "gitfiend/git"
+import "gitfiend/hl"
+import "gitfiend/term" { Color, Key, KeyEvent, MouseKind, Style, fg, with_bg, with_bold }
+
+// A row of the list: a directory, or a file of the tree.
+struct FileRow {
+  name: String
+  // The path from the top of the repository.
+  path: String
+  // The file's index in the tree's entries, or `DIR`.
+  entry: i64
+}
+
+const DIR = -1
+
+// Files bigger than this, in bytes, are not shown.
+const MAX_FILE = 1000000
+
+struct FilesView {
+  open: bool
+  repo: String
+  // The commit whose files are shown.
+  rev: String
+  tree_job: Option[git.Job]
+  loaded: bool
+  entries: Vec[git.TreeEntry]
+  // The directory listed, "" for the top, and its rows: directories first.
+  dir: String
+  rows: Vec[FileRow]
+  selected: i64
+  // The first row of the list shown, which scrolls apart from the
+  // selection.
+  top: i64
+  // The file shown, or being read, by its path and object id.
+  blob_job: Option[git.Job]
+  path: String
+  id: String
+  lines: Vec[ViewLine]
+  // Why the file has no lines to show, such as being binary.
+  note: String
+  error: String
+  scroll: i64
+  // The screen's width, which the file's lines wrap to.
+  width: i64
+  // On a narrow screen, whether the file is shown rather than the list.
+  detail: bool
+  // After a reload, select this row again if it is still there.
+  keep: String
+}
+
+fn closed_files(): FilesView {
+  return FilesView {
+    open: false,
+    repo: "",
+    rev: "",
+    tree_job: Option.None,
+    loaded: false,
+    entries: [],
+    dir: "",
+    rows: [],
+    selected: 0,
+    top: 0,
+    blob_job: Option.None,
+    path: "",
+    id: "",
+    lines: [],
+    note: "",
+    error: "",
+    scroll: 0,
+    width: 0,
+    detail: false,
+    keep: "",
+  }
+}
+
+fn open_files(repo: String, rev: String): FilesView {
+  var v = closed_files()
+  v.open = true
+  v.repo = repo
+  v.rev = rev
+  reload_files(mut v)
+  return v
+}
+
+// Stops reading, when the view closes.
+fn close_files(mut v: FilesView) {
+  if let Option.Some(j) = v.tree_job {
+    j.cancel()
+  }
+  if let Option.Some(j) = v.blob_job {
+    j.cancel()
+  }
+  v = closed_files()
+}
+
+// Lists the tree again, as after a commit or a pull moved `HEAD`, keeping
+// the directory, the row selected and the file shown when they are still
+// there.
+fn reload_files(mut v: FilesView) {
+  if let Option.Some(j) = v.tree_job {
+    j.cancel()
+  }
+  v.tree_job = Option.None
+  v.error = ""
+  if v.selected < v.rows.len {
+    v.keep = v.rows[v.selected].path
+  }
+  match git.start_tree(v.repo, v.rev) {
+    Result.Ok(j) => v.tree_job = Option.Some(j)
+    Result.Err(e) => v.error = "cannot run git: " + e.message
+  }
+}
+
+fn files_fds(v: FilesView): Vec[i32] {
+  var fds: Vec[i32] = []
+  if let Option.Some(j) = v.tree_job {
+    fds.append(j.fds())
+  }
+  if let Option.Some(j) = v.blob_job {
+    fds.append(j.fds())
+  }
+  return fds
+}
+
+// Reads what git has written: the tree, then the file selected.
+fn files_load(mut v: FilesView) {
+  var tree_done = false
+  if mut Option.Some(j) = v.tree_job {
+    j.pump()
+    tree_done = j.done()
+  }
+  if tree_done {
+    if let Option.Some(j) = v.tree_job {
+      v.tree_job = Option.None
+      match j.finish() {
+        Result.Ok(out) => set_tree(mut v, git.parse_tree(out))
+        Result.Err(message) => {
+          if git.no_commits(message) {
+            set_tree(mut v, [])
+          } else {
+            v.error = message
+          }
+        }
+      }
+    }
+  }
+  var blob_done = false
+  if mut Option.Some(j) = v.blob_job {
+    j.pump()
+    blob_done = j.done()
+  }
+  if blob_done {
+    if let Option.Some(j) = v.blob_job {
+      v.blob_job = Option.None
+      match j.finish() {
+        Result.Ok(out) => set_contents(mut v, out)
+        Result.Err(message) => v.note = message
+      }
+    }
+  }
+}
+
+fn set_tree(mut v: FilesView, entries: Vec[git.TreeEntry]) {
+  v.entries = entries
+  v.loaded = true
+  // A directory that is gone goes up to one that is still there.
+  var dir = v.dir
+  while dir.len > 0 && dir_rows(v.entries, dir).len == 0 {
+    dir = parent_dir(dir)
+  }
+  // A file shown that changed is read again.
+  for e in v.entries {
+    if e.path == v.path && e.id != v.id {
+      v.id = ""
+    }
+  }
+  enter_dir(mut v, dir, v.keep)
+  v.keep = ""
+  if v.rows.len == 0 {
+    clear_file(mut v)
+  }
+}
+
+// Lists `dir`, selecting the row of `keep`, a path, if it is there, or else
+// the first row.
+fn enter_dir(mut v: FilesView, dir: String, keep: String) {
+  v.dir = dir
+  v.rows = dir_rows(v.entries, dir)
+  v.selected = 0
+  v.top = 0
+  for i, r in v.rows {
+    if r.path == keep {
+      v.selected = i
+    }
+  }
+  show_selected(mut v)
+}
+
+// The rows of directory `dir`: its directories, then its files, each in
+// the tree's order. `ls -r` lists a directory's files together, so a
+// directory's name comes in one run.
+fn dir_rows(entries: Vec[git.TreeEntry], dir: String): Vec[FileRow] {
+  let prefix = if dir.len == 0 { "" } else { dir + "/" }
+  var dirs: Vec[FileRow] = []
+  var files: Vec[FileRow] = []
+  var last = ""
+  for i, e in entries {
+    if !e.path.starts_with(prefix) {
+      continue
+    }
+    let rest = e.path[prefix.len..]
+    match rest.find("/") {
+      Option.Some(slash) => {
+        let name = rest[..slash]
+        if name != last {
+          last = name
+          dirs.push(FileRow { name: name, path: prefix + name, entry: DIR })
+        }
+      }
+      Option.None => files.push(FileRow { name: rest, path: e.path, entry: i })
+    }
+  }
+  dirs.append(files)
+  return dirs
+}
+
+// The directory `path` is in, "" for the top.
+fn parent_dir(path: String): String {
+  var i = path.len
+  while i > 0 {
+    i -= 1
+    if path[i] == '/' {
+      return path[..i]
+    }
+  }
+  return ""
+}
+
+// The last part of a path.
+fn base_name(path: String): String {
+  let p = parent_dir(path)
+  return if p.len == 0 { path } else { path[p.len + 1..] }
+}
+
+fn select_file_row(mut v: FilesView, i: i64, page: i64) {
+  v.selected = clamp(i, 0, v.rows.len - 1)
+  // Keep the selection in view.
+  if v.selected < v.top {
+    v.top = v.selected
+  }
+  if page > 0 && v.selected >= v.top + page {
+    v.top = v.selected - page + 1
+  }
+  show_selected(mut v)
+}
+
+// Reads the file selected, unless it is shown already or being read.
+fn show_selected(mut v: FilesView) {
+  if v.selected < 0 || v.selected >= v.rows.len {
+    return
+  }
+  let r = v.rows[v.selected]
+  if r.entry == DIR {
+    return
+  }
+  let e = v.entries[r.entry]
+  if e.path == v.path && e.id == v.id {
+    return
+  }
+  clear_file(mut v)
+  v.path = e.path
+  v.id = e.id
+  if e.kind == git.TreeKind.Submodule {
+    v.note = "Submodule at " + e.id[..min(8, e.id.len)]
+  } else if e.size > MAX_FILE {
+    v.note = "Too big to show (" + size_text(e.size) + ")"
+  } else {
+    match git.start_blob(v.repo, e.id) {
+      Result.Ok(j) => v.blob_job = Option.Some(j)
+      Result.Err(err) => v.note = "cannot run git: " + err.message
+    }
+  }
+}
+
+fn clear_file(mut v: FilesView) {
+  if let Option.Some(j) = v.blob_job {
+    j.cancel()
+  }
+  v.blob_job = Option.None
+  v.path = ""
+  v.id = ""
+  v.lines = []
+  v.note = ""
+  v.scroll = 0
+}
+
+fn set_contents(mut v: FilesView, bytes: Vec[u8]) {
+  if is_binary(bytes) {
+    v.note = "Binary file, " + size_text(bytes.len)
+    return
+  }
+  v.lines = file_view_lines(v.path, bytes)
+  if v.lines.len == 0 {
+    v.note = "Empty file"
+  }
+}
+
+// Whether a file looks binary, as git decides: a zero byte in its first
+// 8000.
+fn is_binary(b: Vec[u8]): bool {
+  for i in 0..min(b.len, 8000) {
+    if b[i] == 0 {
+      return true
+    }
+  }
+  return false
+}
+
+// A file's lines, numbered from 1 and highlighted, with one state through
+// the whole file, so that a comment over several lines is seen whole.
+fn file_view_lines(path: String, bytes: Vec[u8]): Vec[ViewLine] {
+  var out: Vec[ViewLine] = []
+  var parts = bytes.utf8_lossy().split("\n")
+  // The last line's newline leaves an empty part after it.
+  if parts.len > 0 && parts[parts.len - 1].len == 0 {
+    parts.pop()
+  }
+  let lang = hl.for_path(path)
+  var state = hl.State.Normal
+  for i, part in parts {
+    let text = expand_tabs(if part.ends_with("\r") { part[..part.len - 1] } else { part })
+    var spans: Vec[hl.Span] = []
+    if let Option.Some(l) = lang {
+      spans = hl.line(l, text, mut state)
+    }
+    out.push(ViewLine { kind: git.LineKind.Context, old_no: 0, new_no: i + 1, text: text, spans: spans })
+  }
+  return out
+}
+
+// A size in bytes as `120 B`, `4.1 KB` or `3.2 MB`.
+fn size_text(n: i64): String {
+  if n < 1024 {
+    return n.str() + " B"
+  }
+  if n < 1024 * 1024 {
+    return tenths(n * 10 / 1024) + " KB"
+  }
+  return tenths(n * 10 / (1024 * 1024)) + " MB"
+}
+
+// A count of tenths as `4.1`, or `41` from 10 on.
+fn tenths(n: i64): String {
+  return if n >= 100 { (n / 10).str() } else { (n / 10).str() + "." + (n % 10).str() }
+}
+
+// The file's rows, wrapped to the pane it is drawn in, with a margin of
+// one line number at any width.
+fn file_rows(v: FilesView): Vec[DiffRow] {
+  return diff_rows(v.lines, v.width - panes(v.width, v.detail).pane - margin(true))
+}
+
+fn scroll_file(mut v: FilesView, by: i64, page: i64) {
+  v.scroll = clamp(v.scroll + by, 0, file_rows(v).len - page)
+}
+
+// The row of the next file in the list after the one selected, or before
+// it when `by` is -1, or the selected row if there is none.
+fn next_file_row(v: FilesView, by: i64): i64 {
+  var i = v.selected + by
+  while i >= 0 && i < v.rows.len {
+    if v.rows[i].entry != DIR {
+      return i
+    }
+    i += by
+  }
+  return v.selected
+}
+
+// Opens the row selected: a directory is listed, and on a narrow screen a
+// file is shown across it.
+fn open_row(mut v: FilesView, w: i64) {
+  if v.selected >= v.rows.len {
+    return
+  }
+  let r = v.rows[v.selected]
+  if r.entry == DIR {
+    enter_dir(mut v, r.path, "")
+  } else if narrow(w) {
+    v.detail = true
+  }
+}
+
+// Goes back a step: from the file to the list on a narrow screen, or up a
+// directory. Returns false at the top, where the view closes.
+fn files_back(mut v: FilesView, w: i64): bool {
+  if narrow(w) && v.detail {
+    v.detail = false
+    return true
+  }
+  if v.dir.len == 0 {
+    return false
+  }
+  let from = v.dir
+  enter_dir(mut v, parent_dir(from), from)
+  // Keep the directory come from in view.
+  v.top = max(0, v.selected - 2)
+  return true
+}
+
+// Handles a key, on a screen `w` wide. Returns false when the view should
+// close.
+fn files_key(mut v: FilesView, k: KeyEvent, page: i64, w: i64): bool {
+  let reading = narrow(w) && v.detail
+  match k.key {
+    Key.Char('q') | Key.Char('h') | Key.Esc | Key.Left => return files_back(mut v, w)
+    Key.Enter | Key.Char('l') | Key.Right => open_row(mut v, w)
+    Key.Char('j') | Key.Down => {
+      if reading {
+        select_file_row(mut v, next_file_row(v, 1), page)
+      } else {
+        select_file_row(mut v, v.selected + 1, page)
+      }
+    }
+    Key.Char('k') | Key.Up => {
+      if reading {
+        select_file_row(mut v, next_file_row(v, -1), page)
+      } else {
+        select_file_row(mut v, v.selected - 1, page)
+      }
+    }
+    Key.Char('J') => scroll_file(mut v, 1, page)
+    Key.Char('K') => scroll_file(mut v, -1, page)
+    Key.Char(' ') | Key.PageDown => scroll_file(mut v, page - 1, page)
+    Key.Char('b') | Key.PageUp => scroll_file(mut v, 1 - page, page)
+    Key.Char('d') if k.ctrl => scroll_file(mut v, page / 2, page)
+    Key.Char('u') if k.ctrl => scroll_file(mut v, -page / 2, page)
+    Key.Char('g') | Key.Home => v.scroll = 0
+    Key.Char('G') | Key.End => scroll_file(mut v, file_rows(v).len, page)
+    _ => {}
+  }
+  return true
+}
+
+fn files_mouse(mut v: FilesView, kind: MouseKind, x: i64, y: i64, w: i64, page: i64) {
+  let list_w = panes(w, v.detail).list
+  match kind {
+    MouseKind.ScrollUp => {
+      if x < list_w {
+        v.top = clamp(v.top - 3, 0, v.rows.len - page)
+      } else {
+        scroll_file(mut v, -3, page)
+      }
+    }
+    MouseKind.ScrollDown => {
+      if x < list_w {
+        v.top = clamp(v.top + 3, 0, v.rows.len - page)
+      } else {
+        scroll_file(mut v, 3, page)
+      }
+    }
+    MouseKind.Press(0) => {
+      let i = y - 1 + v.top
+      if x < list_w && y >= 1 && i < v.rows.len {
+        // A tap on a directory opens it; one on a file selects it, and on
+        // a narrow screen, one on the file selected shows it.
+        let again = i == v.selected
+        select_file_row(mut v, i, page)
+        if v.rows[i].entry == DIR || again {
+          open_row(mut v, w)
+        }
+      }
+    }
+    _ => {}
+  }
+}
+
+// ---- drawing ----
+
+fn draw_files_view(mut b: term.Buffer, v: FilesView) {
+  b.clear()
+  let w = b.width
+  let h = b.height
+  let bar = with_bg(fg(TEXT), BAR)
+  b.fill(0, 0, w, 1, bar)
+  var x = b.put(1, 0, w, "Files", with_bold(bar))
+  x = b.put(x + 2, 0, w, v.rev, with_bold(with_bg(fg(TAG), BAR)))
+  let p = panes(w, v.detail)
+  // With only the file shown, the top bar says which it is.
+  let place = if p.list == 0 && v.path.len > 0 { v.path } else { "/" + v.dir }
+  b.put(x + 2, 0, w - 1, place, bar)
+
+  let body_h = h - 2
+  if p.list > 0 {
+    draw_file_list(mut b, v, p.list, body_h)
+  }
+  draw_divider(mut b, p)
+  let x0 = p.pane
+  var on_dir = false
+  if v.selected < v.rows.len {
+    on_dir = v.rows[v.selected].entry == DIR
+  }
+  if x0 >= w {
+    // The pane is hidden.
+  } else if on_dir {
+    b.put(x0 + 1, 1, w, v.rows[v.selected].name + "/", with_bold(fg(REMOTE)))
+    b.put(x0 + 1, 2, w, "enter to open", fg(DIM))
+  } else if v.lines.len > 0 {
+    let rows = file_rows(v)
+    for row in 0..body_h {
+      let i = v.scroll + row
+      if i >= rows.len {
+        break
+      }
+      draw_row(mut b, v.lines[rows[i].line], rows[i], x0, row + 1, true)
+    }
+  } else if v.note.len > 0 {
+    b.put(x0 + 1, 1, w, v.note, fg(DIM))
+  }
+
+  let loading = v.tree_job != Option.None || v.blob_job != Option.None
+  let text = if v.error.len > 0 { v.error } else if loading { "loading…" } else { "" }
+  draw_bar(mut b, text, if v.error.len > 0 { ERROR } else { DIM }, files_hints(v, w))
+}
+
+fn draw_file_list(mut b: term.Buffer, v: FilesView, lw: i64, body_h: i64) {
+  if v.loaded && v.rows.len == 0 {
+    b.put(2, 2, lw, if v.entries.len == 0 { "No files" } else { "Empty" }, fg(DIM))
+  }
+  for row in 0..body_h {
+    let i = v.top + row
+    if i >= v.rows.len {
+      break
+    }
+    let y = row + 1
+    let r = v.rows[i]
+    var base = fg(TEXT)
+    if i == v.selected {
+      base = with_bg(base, SELECTED)
+      b.fill(0, y, lw, 1, base)
+    }
+    if r.entry == DIR {
+      b.put(1, y, lw - 1, short_path(r.name + "/", lw - 2), with_bold(with_fg(base, REMOTE)))
+      continue
+    }
+    let e = v.entries[r.entry]
+    let sub = e.kind == git.TreeKind.Submodule
+    let size = if sub { "sub" } else { size_text(e.size) }
+    let size_x = lw - 1 - term.text_width(size)
+    b.put(size_x, y, lw, size, with_fg(base, DIM))
+    b.put(1, y, size_x - 1, short_path(r.name, size_x - 2), if sub { with_fg(base, DIM) } else { base })
+  }
+}
+
+// The way back: up to the parent directory, or to the log from the top.
+fn files_back_hint(v: FilesView): Hint {
+  if v.dir.len == 0 {
+    return back("commits")
+  }
+  let up = parent_dir(v.dir)
+  return back(if up.len == 0 { "/" } else { base_name(up) })
+}
+
+fn files_hints(v: FilesView, w: i64): Vec[Hint] {
+  if narrow(w) && v.detail {
+    return [
+      hint("j", "next", Key.Char('j')),
+      hint("k", "previous", Key.Char('k')),
+      info("space/b", "page"),
+      menu_only("space", "next page", Key.Char(' ')),
+      menu_only("b", "previous page", Key.Char('b')),
+      menu_only("J", "line down", Key.Char('J')),
+      menu_only("K", "line up", Key.Char('K')),
+      menu_only("g", "top", Key.Char('g')),
+      menu_only("G", "bottom", Key.Char('G')),
+      back("files"),
+    ]
+  }
+  if narrow(w) {
+    return [
+      hint("enter", "open", Key.Enter),
+      info("j/k", "move"),
+      menu_only("j", "next", Key.Char('j')),
+      menu_only("k", "previous", Key.Char('k')),
+      files_back_hint(v),
+    ]
+  }
+  return [
+    info("j/k", "file"),
+    hint("enter", "open", Key.Enter),
+    info("space/b", "page"),
+    info("J/K", "line"),
+    menu_only("j", "next", Key.Char('j')),
+    menu_only("k", "previous", Key.Char('k')),
+    menu_only("space", "next page", Key.Char(' ')),
+    menu_only("b", "previous page", Key.Char('b')),
+    menu_only("J", "line down", Key.Char('J')),
+    menu_only("K", "line up", Key.Char('K')),
+    menu_only("g", "top", Key.Char('g')),
+    menu_only("G", "bottom", Key.Char('G')),
+    files_back_hint(v),
+  ]
+}

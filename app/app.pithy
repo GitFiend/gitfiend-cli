@@ -78,6 +78,7 @@ struct App {
   view: CommitView
   status: StatusView
   branches: BranchesView
+  files: FilesView
   // The question being asked, and the text typed in answer.
   ask: Option[Ask]
   answer: String
@@ -141,6 +142,7 @@ pub fn run(repo: String): i32 {
     view: closed_view(),
     status: closed_status(),
     branches: closed_branches(),
+    files: closed_files(),
     ask: Option.None,
     answer: "",
     run_next: [],
@@ -181,6 +183,8 @@ pub fn run(repo: String): i32 {
       draw_status(mut t.frame, app.status)
     } else if app.view.open {
       draw_view(mut t.frame, app.view)
+    } else if app.files.open {
+      draw_files_view(mut t.frame, app.files)
     } else if app.branches.open {
       draw_branches(mut t.frame, mut app.branches, app.changes)
     } else {
@@ -222,6 +226,9 @@ fn watched(app: App): Vec[i32] {
   for fd in branches_fds(app.branches) {
     fds.push(fd)
   }
+  for fd in files_fds(app.files) {
+    fds.push(fd)
+  }
   match app.job {
     Option.Some(j) => {
       for fd in j.fds() {
@@ -254,6 +261,9 @@ fn handle(mut app: App, e: Event, page: i64) {
       }
       if app.branches.open {
         say_error(mut app, branches_load(mut app.branches))
+      }
+      if app.files.open {
+        files_load(mut app.files)
       }
       return
     }
@@ -308,6 +318,17 @@ fn handle(mut app: App, e: Event, page: i64) {
       }
       _ => Action.Nothing
     }
+  } else if app.files.open {
+    // The file wraps as it is drawn, for scrolling.
+    app.files.width = app_width()
+    match e {
+      Event.Key(k) => if files_key(mut app.files, k, page, app_width()) { Action.Nothing } else { Action.Close }
+      Event.Mouse(m) => {
+        files_mouse(mut app.files, m.kind, m.x, m.y, app_width(), page)
+        Action.Nothing
+      }
+      _ => Action.Nothing
+    }
   } else if app.branches.open {
     match e {
       Event.Key(k) => {
@@ -348,6 +369,8 @@ fn act(mut app: App, a: Action) {
         restart_changes(mut app)
       } else if app.view.open {
         app.view = closed_view()
+      } else if app.files.open {
+        close_files(mut app.files)
       } else if app.branches.open {
         app.branches = closed_branches()
       }
@@ -597,6 +620,9 @@ fn refresh(mut app: App) {
   if app.branches.open {
     say_error(mut app, reload_branches(mut app.branches))
   }
+  if app.files.open {
+    reload_files(mut app.files)
+  }
 }
 
 // Loads the log again from the start.
@@ -729,7 +755,7 @@ fn load_changes(mut app: App) {
   let have = has_changes(app)
   // At the start, with changes, show them, and on a narrow screen their
   // diff, unless a view has been opened since.
-  if first && have && !app.status.open && !app.view.open && !app.branches.open {
+  if first && have && !app.status.open && !app.view.open && !app.branches.open && !app.files.open {
     app.status = open_status(app.repo, app.git_dir)
     app.status.in_diff = narrow(app_width())
   }
@@ -781,6 +807,7 @@ fn key(mut app: App, k: KeyEvent, page: i64): Action {
     Key.Char('G') | Key.End => move(mut app, app.commits.len)
     Key.Char('s') => app.status = open_status(app.repo, app.git_dir)
     Key.Char('b') => app.branches = open_branches(app.repo)
+    Key.Char('t') => app.files = open_files(app.repo, "HEAD")
     Key.Char('r') => refresh(mut app)
     _ => {}
   }
@@ -1213,6 +1240,9 @@ fn current_hints(app: App): Vec[Hint] {
   if app.view.open {
     return view_hints(app.view, app_width())
   }
+  if app.files.open {
+    return files_hints(app.files, app_width())
+  }
   if app.branches.open {
     return branches_hints(app.changes)
   }
@@ -1224,6 +1254,7 @@ fn log_hints(app: App): Vec[Hint] {
     hint("enter", "open", Key.Enter),
     hint("s", "changes", Key.Char('s')),
     hint("b", "branches", Key.Char('b')),
+    hint("t", "files", Key.Char('t')),
     hint("n", "branch", Key.Char('n')),
     hint("i", "rebase -i", Key.Char('i')),
     menu_only("r", "reload", Key.Char('r')),

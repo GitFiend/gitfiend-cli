@@ -1,0 +1,171 @@
+import "gitfiend/git"
+import "gitfiend/hl"
+import "gitfiend/term" { Key, KeyEvent, MouseKind }
+
+fn file(path: String, size: i64): git.TreeEntry {
+  return git.TreeEntry { kind: git.TreeKind.File, mode: "100644", id: path + "-id", size: size, path: path }
+}
+
+fn tree(): Vec[git.TreeEntry] {
+  return [
+    file(".gitignore", 10),
+    file("README.md", 2000),
+    git.TreeEntry { kind: git.TreeKind.Submodule, mode: "160000", id: "abc", size: 0, path: "lib" },
+    file("src/app/a.rs", 1),
+    file("src/app/b.rs", 1),
+    file("src/main.rs", 1),
+    file("zz/c.txt", 1),
+  ]
+}
+
+fn names(rows: Vec[FileRow]): Vec[String] {
+  var out: Vec[String] = []
+  for r in rows {
+    out.push(if r.entry == DIR { r.name + "/" } else { r.name })
+  }
+  return out
+}
+
+fn loaded(entries: Vec[git.TreeEntry]): FilesView {
+  var v = closed_files()
+  v.open = true
+  v.rev = "HEAD"
+  // No repository: reading a file fails quietly, into `note`.
+  v.repo = "/nonexistent"
+  v.width = 120
+  set_tree(mut v, entries)
+  return v
+}
+
+fn press(c: u32): KeyEvent {
+  return KeyEvent { key: Key.Char(c), ctrl: false, alt: false, shift: false }
+}
+
+@test fn a_directory_lists_its_directories_first() {
+  assert_eq(names(dir_rows(tree(), "")), ["src/", "zz/", ".gitignore", "README.md", "lib"])
+  assert_eq(names(dir_rows(tree(), "src")), ["app/", "main.rs"])
+  assert_eq(dir_rows(tree(), "src")[0].path, "src/app")
+  assert_eq(names(dir_rows(tree(), "src/app")), ["a.rs", "b.rs"])
+  assert_eq(dir_rows(tree(), "nope").len, 0)
+}
+
+@test fn paths_split_into_parts() {
+  assert_eq(parent_dir("src/app/a.rs"), "src/app")
+  assert_eq(parent_dir("a.rs"), "")
+  assert_eq(base_name("src/app"), "app")
+  assert_eq(base_name("src"), "src")
+}
+
+@test fn sizes() {
+  assert_eq(size_text(120), "120 B")
+  assert_eq(size_text(4200), "4.1 KB")
+  assert_eq(size_text(500000), "488 KB")
+  assert_eq(size_text(3300000), "3.1 MB")
+}
+
+@test fn binary_files_have_a_zero_byte() {
+  assert(is_binary([0x50, 0x00, 0x41]))
+  assert(!is_binary("plain text\n".bytes()))
+}
+
+@test fn a_file_is_numbered_lines() {
+  let lines = file_view_lines("x.txt", "one\r\n\ttwo\n\nfour".bytes())
+  assert_eq(lines.len, 4)
+  assert_eq(lines[0].text, "one")
+  assert_eq(lines[1].text, "    two")
+  assert_eq(lines[0].new_no, 1)
+  assert_eq(lines[3].new_no, 4)
+  assert_eq(file_view_lines("x.txt", "a\n".bytes()).len, 1)
+  assert_eq(file_view_lines("x.txt", []).len, 0)
+}
+
+@test fn a_comment_runs_on_over_lines() {
+  let lines = file_view_lines("x.c", "/* one\ntwo */ int x;\n".bytes())
+  assert(lines[1].spans.len > 0)
+  assert(lines[1].spans[0].kind == hl.Kind.Comment)
+}
+
+@test fn going_in_and_back_out() {
+  var v = loaded(tree())
+  assert_eq(v.dir, "")
+  assert(files_back_hint(v).button == "‹ commits")
+  // `src/` is the first row; enter opens it.
+  assert(files_key(mut v, KeyEvent { key: Key.Enter, ctrl: false, alt: false, shift: false }, 20, 120))
+  assert_eq(v.dir, "src")
+  assert(files_back_hint(v).button == "‹ /")
+  assert(files_key(mut v, KeyEvent { key: Key.Enter, ctrl: false, alt: false, shift: false }, 20, 120))
+  assert_eq(v.dir, "src/app")
+  assert(files_back_hint(v).button == "‹ src")
+  // Back goes up, selecting the directory come from.
+  assert(files_key(mut v, press('h'), 20, 120))
+  assert_eq(v.dir, "src")
+  assert_eq(v.rows[v.selected].path, "src/app")
+  assert(files_key(mut v, press('h'), 20, 120))
+  assert_eq(v.dir, "")
+  assert_eq(v.rows[v.selected].path, "src")
+  // From the top, back closes the view.
+  assert(!files_key(mut v, press('h'), 20, 120))
+}
+
+@test fn a_narrow_screen_shows_the_list_or_the_file() {
+  var v = loaded(tree())
+  v.width = 60
+  // To `.gitignore`, then show it across the screen.
+  files_key(mut v, press('j'), 20, 60)
+  files_key(mut v, press('j'), 20, 60)
+  assert_eq(v.rows[v.selected].path, ".gitignore")
+  files_key(mut v, KeyEvent { key: Key.Enter, ctrl: false, alt: false, shift: false }, 20, 60)
+  assert(v.detail)
+  assert(files_back_hint(v).button == "‹ commits")
+  // There, j goes to the next file.
+  files_key(mut v, press('j'), 20, 60)
+  assert_eq(v.rows[v.selected].path, "README.md")
+  files_key(mut v, press('k'), 20, 60)
+  files_key(mut v, press('k'), 20, 60)
+  assert_eq(v.rows[v.selected].path, ".gitignore")
+  // Back goes to the list first.
+  assert(files_key(mut v, press('h'), 20, 60))
+  assert(!v.detail)
+  assert_eq(v.dir, "")
+}
+
+@test fn a_submodule_has_no_contents() {
+  var v = loaded(tree())
+  select_file_row(mut v, 4, 20)
+  assert_eq(v.path, "lib")
+  assert(v.note.starts_with("Submodule"))
+  assert(v.blob_job == Option.None)
+}
+
+@test fn a_big_file_is_not_read() {
+  var v = loaded([file("big.bin", 5000000)])
+  assert_eq(v.path, "big.bin")
+  assert_eq(v.note, "Too big to show (4.7 MB)")
+}
+
+@test fn a_reload_keeps_the_place() {
+  var v = loaded(tree())
+  enter_dir(mut v, "src/app", "src/app/b.rs")
+  v.keep = v.rows[v.selected].path
+  set_tree(mut v, tree())
+  assert_eq(v.dir, "src/app")
+  assert_eq(v.rows[v.selected].path, "src/app/b.rs")
+  // A directory that is gone goes up to one still there.
+  v.keep = ""
+  set_tree(mut v, [file("src/main.rs", 1)])
+  assert_eq(v.dir, "src")
+  assert_eq(names(v.rows), ["main.rs"])
+}
+
+@test fn the_list_scrolls_with_the_selection() {
+  var entries: Vec[git.TreeEntry] = []
+  for i in 0..30 {
+    entries.push(file("f" + (i + 10).str(), 1))
+  }
+  var v = loaded(entries)
+  select_file_row(mut v, 25, 10)
+  assert_eq(v.top, 16)
+  // A tap on a row on screen selects it.
+  files_mouse(mut v, MouseKind.Press(0), 2, 3, 120, 10)
+  assert_eq(v.selected, 18)
+}

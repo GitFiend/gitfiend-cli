@@ -1,0 +1,62 @@
+// The files of a commit's tree, listed with `git ls-tree`, and reading one
+// of them with `git cat-file`.
+
+import "os"
+
+pub enum TreeKind {
+  File
+  // A submodule: a commit of another repository, which has no contents here.
+  Submodule
+}
+
+// A file of a tree, at its path from the top of the repository.
+pub struct TreeEntry {
+  pub kind: TreeKind
+  pub mode: String
+  pub id: String
+  // In bytes; 0 for a submodule.
+  pub size: i64
+  pub path: String
+}
+
+// Starts listing every file of `rev`'s tree, with its size, however deep.
+pub fn start_tree(repo: String, rev: String): Result[Job, os.Error] {
+  return start(repo, ["ls-tree", "-r", "-z", "-l", "--full-tree", rev])
+}
+
+// What `start_tree`'s job wrote: records ending in a zero byte, each
+// `<mode> <type> <id> <size>\t<path>`, the size padded on the left with
+// spaces, or `-` for a submodule. Directories come from the paths.
+pub fn parse_tree(out: Vec[u8]): Vec[TreeEntry] {
+  var entries: Vec[TreeEntry] = []
+  for record in out.utf8_lossy().split("\x00") {
+    let Option.Some(tab) = record.find("\t") else { continue }
+    let info = record[..tab].words()
+    if info.len < 4 {
+      continue
+    }
+    var kind = TreeKind.File
+    if info[1] == "commit" {
+      kind = TreeKind.Submodule
+    } else if info[1] != "blob" {
+      continue
+    }
+    let size = match info[3].parse_int() {
+      Option.Some(n) => n
+      Option.None => 0
+    }
+    entries.push(TreeEntry { kind: kind, mode: info[0], id: info[2], size: size, path: record[tab + 1..] })
+  }
+  return entries
+}
+
+// Whether listing a tree failed only because `HEAD` has no commit yet, as
+// in a repository just made, whose tree is then empty.
+pub fn no_commits(message: String): bool {
+  return message.contains("Not a valid object name") || message.contains("not a tree object")
+}
+
+// Starts reading a file's contents, by its object id.
+pub fn start_blob(repo: String, id: String): Result[Job, os.Error] {
+  return start(repo, ["cat-file", "blob", id])
+}

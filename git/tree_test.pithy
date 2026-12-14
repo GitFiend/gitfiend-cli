@@ -1,0 +1,63 @@
+// Listing a commit's files and reading one. `repo`, `git`, `write`,
+// `records` and `cleanup` are in status_test.pithy.
+
+import "os"
+
+@test fn parses_a_tree() {
+  let entries = parse_tree(
+    records(
+      [
+        "100644 blob 1111111111111111111111111111111111111111     120\tREADME.md",
+        "100755 blob 2222222222222222222222222222222222222222      15\tsrc/a file.sh",
+        "160000 commit 3333333333333333333333333333333333333333       -\tvendor/lib",
+        "100644 blob 4444444444444444444444444444444444444444       3\tdocs/é.txt",
+      ],
+    ),
+  )
+  assert_eq(entries.len, 4)
+  assert(entries[0].kind == TreeKind.File)
+  assert_eq(entries[0].path, "README.md")
+  assert_eq(entries[0].size, 120)
+  assert_eq(entries[0].id, "1111111111111111111111111111111111111111")
+  assert_eq(entries[1].path, "src/a file.sh")
+  assert_eq(entries[1].mode, "100755")
+  assert(entries[2].kind == TreeKind.Submodule)
+  assert_eq(entries[2].size, 0)
+  assert_eq(entries[3].path, "docs/é.txt")
+}
+
+@test fn parses_nothing() {
+  assert_eq(parse_tree([]).len, 0)
+}
+
+@test fn lists_and_reads_the_files_of_head() {
+  let dir = repo()
+  let Result.Ok(_) = os.run(["mkdir", "-p", dir + "/src/deep"], "") else { assert(false) }
+  write(dir, "src/deep/b.txt", "bee\n")
+  git(dir, ["add", "."])
+  git(dir, ["commit", "-q", "-m", "second"])
+  let Result.Ok(out) = run(dir, ["ls-tree", "-r", "-z", "-l", "--full-tree", "HEAD"]) else {
+    assert(false)
+  }
+  let entries = parse_tree(out)
+  assert_eq(entries.len, 2)
+  assert_eq(entries[0].path, "a.txt")
+  assert_eq(entries[1].path, "src/deep/b.txt")
+  assert_eq(entries[1].size, 4)
+  let Result.Ok(blob) = run(dir, ["cat-file", "blob", entries[1].id]) else {
+    assert(false)
+  }
+  assert_eq(blob.utf8_lossy(), "bee\n")
+  cleanup(dir)
+}
+
+@test fn a_repository_with_no_commits_has_no_tree() {
+  let Result.Ok(made) = os.run(["mktemp", "-d"], "") else { return }
+  let dir = made.stdout.utf8_lossy().trim()
+  git(dir, ["init", "-q"])
+  let Result.Err(e) = run(dir, ["ls-tree", "-r", "-z", "-l", "--full-tree", "HEAD"]) else {
+    assert(false)
+  }
+  assert(no_commits(e))
+  cleanup(dir)
+}

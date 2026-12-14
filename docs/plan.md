@@ -89,4 +89,5 @@ One module, with packages:
 4. [x] Commit diff view with the Stage A highlighter.
 5. [x] Status view: leave out files and hunks from the next commit, which takes everything else; commit through `$EDITOR`.
 6. [x] Branches and refs; fetch, push and rebase by handing the terminal to git.
-7. [ ] Measure. Bind libgit2 for slow queries, or add tree-sitter, only where clearly needed.
+7. [x] Files view: browse `HEAD`'s tree with `git ls-tree -r -l` and read a file with `git cat-file blob`, in the commit view's list and line viewer.
+8. [ ] Measure. Bind libgit2 for slow queries, or add tree-sitter, only where clearly needed.
