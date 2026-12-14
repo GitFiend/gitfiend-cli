@@ -54,10 +54,11 @@ import "gitfiend/term" { Key, KeyEvent }
   assert(b.target_at(10, 4).is_none())
   let Option.Some(m) = b.target_at(38, 4) else { assert(false) }
   assert(m.key.key == MENU_KEY)
-  // Text in place of the hints leaves only the button.
+  // Text goes on the row above, and the hints stay.
+  b.clear()
   draw_bar(mut b, "an error", ERROR, [hint("a", "one", Key.Char('a'))])
-  assert(b.target_at(3, 4).is_none())
-  assert(b.targets.len == 1)
+  assert(b.target_at(3, 4).is_some())
+  assert(row_text(b, 3).starts_with(" an error"))
 }
 
 @test fn the_way_back_is_a_button_at_the_left() {

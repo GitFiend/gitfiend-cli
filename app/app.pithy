@@ -1032,10 +1032,7 @@ fn draw_bottom(mut b: term.Buffer, app: App) {
     }
     Option.None => {
       if app.notice.len > 0 {
-        b.fill(0, y, w, 1, bar)
-        let x = draw_back_button(mut b, y, current_hints(app))
-        b.put(x, y, menu_x(w) - 1, app.notice, with_bg(fg(if app.notice_error { ERROR } else { BRANCH }), BAR))
-        draw_menu_button(mut b, y, app.menu)
+        draw_message_row(mut b, app.notice, if app.notice_error { ERROR } else { BRANCH })
       }
     }
   }
@@ -1325,19 +1322,34 @@ fn place_hints_from(hints: Vec[Hint], from: i64, width: i64): Vec[i64] {
   return xs
 }
 
-// The bottom bar: the way back's button, if there is one, then `text` in
-// `colour` when there is any, or else the hints that fit, then the menu's
-// button.
+// The bottom bar: the way back's button, if there is one, the hints that
+// fit, then the menu's button; and `text` in `colour`, when there is any, on
+// the row above it, so that the bar's buttons stay usable.
 fn draw_bar(mut b: term.Buffer, text: String, colour: Color, hints: Vec[Hint]) {
   let y = b.height - 1
   b.fill(0, y, b.width, 1, with_bg(fg(TEXT), BAR))
   let x = draw_back_button(mut b, y, hints)
-  if text.len > 0 {
-    b.put(x, y, menu_x(b.width) - 1, text, with_bg(fg(colour), BAR))
-  } else {
-    draw_hints(mut b, x, y, hints)
-  }
+  draw_hints(mut b, x, y, hints)
   draw_menu_button(mut b, y, false)
+  if text.len > 0 {
+    draw_message_row(mut b, text, colour)
+  }
+}
+
+// A message, such as a notice, an error or `loading…`, on the row above the
+// bottom bar, over what a view drew there.
+fn draw_message_row(mut b: term.Buffer, text: String, colour: Color) {
+  let y = message_y(b.height)
+  if y < 1 {
+    return
+  }
+  b.fill(0, y, b.width, 1, with_bg(fg(TEXT), MENU_BG))
+  b.put(1, y, b.width - 1, text, with_bg(fg(colour), MENU_BG))
+}
+
+// The row of messages, on a screen `h` high.
+fn message_y(h: i64): i64 {
+  return h - 2
 }
 
 // The button of the way back among `hints`, at the left of row `y`, if
@@ -1456,6 +1468,17 @@ fn menu_key(mut app: App, k: KeyEvent, page: i64): bool {
 fn pointer(mut app: App, b: term.Buffer, e: Event): Option[Event] {
   let Event.Mouse(m) = e else { return Option.Some(e) }
   let at = b.target_at(m.x, m.y)
+  // A tap or a swipe puts the notice away, as a key does; one on the
+  // notice does nothing else.
+  let starts = m.kind == MouseKind.Press(0) || ((m.kind == MouseKind.ScrollUp || m.kind == MouseKind.ScrollDown) && time.monotonic_ns() - app.last_scroll > SWIPE_GAP_NS)
+  if starts && app.notice.len > 0 && app.ask == Option.None {
+    app.notice = ""
+    if m.y == message_y(b.height) && at == Option.None {
+      app.last_scroll = time.monotonic_ns()
+      app.flicked = true
+      return Option.None
+    }
+  }
   match m.kind {
     MouseKind.Press(0) => {
       app.pressed = at
