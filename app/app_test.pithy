@@ -227,3 +227,43 @@ fn two_changes(): StatusView {
   scroll_status(mut v, -10, 20)
   assert_eq(v.hunk, 0)
 }
+
+fn log_of(ids: Vec[String]): Vec[git.Commit] {
+  var out: Vec[git.Commit] = []
+  for id in ids {
+    var c = closed_view().commit
+    c.id = id
+    out.push(c)
+  }
+  return out
+}
+
+@test fn a_log_loaded_again_keeps_its_place() {
+  var app = new_app(".", "")
+  replace_log(mut app, log_of(["e", "d", "c", "b", "a"]))
+  // At the top, a new commit shows, and the one selected stays so.
+  app.selected = 1
+  replace_log(mut app, log_of(["f", "e", "d", "c", "b", "a"]))
+  assert_eq(app.commits[app.selected].id, "d")
+  assert_eq(app.top, 0)
+  // Further down, the rows stay where they are on screen.
+  app.top = 2
+  app.selected = 4
+  replace_log(mut app, log_of(["h", "g", "f", "e", "d", "c", "b", "a"]))
+  assert_eq(app.commits[app.selected].id, "b")
+  assert_eq(app.top, 4)
+  // A commit that is gone leaves the selection at its row, if there is one.
+  replace_log(mut app, log_of(["h", "g"]))
+  assert_eq(app.selected, 1)
+}
+
+@test fn a_log_loaded_again_keeps_the_changes_selected() {
+  var app = new_app(".", "")
+  app.changes.entries = [git.Entry { kind: git.EntryKind.Untracked, path: "x", orig_path: "", staged: '.', unstaged: '?' }]
+  replace_log(mut app, log_of(["b", "a"]))
+  app.selected = CHANGES
+  app.top = CHANGES
+  replace_log(mut app, log_of(["c", "b", "a"]))
+  assert_eq(app.selected, CHANGES)
+  assert_eq(app.top, CHANGES)
+}

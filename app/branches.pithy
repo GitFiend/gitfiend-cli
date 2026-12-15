@@ -50,10 +50,6 @@ fn reload_branches(mut v: BranchesView): String {
     Option.None => {}
   }
   v.job = Option.None
-  match selected_branch(v) {
-    Option.Some(b) => v.keep = b.name
-    Option.None => {}
-  }
   match git.start_branches(v.repo) {
     Result.Ok(j) => v.job = Option.Some(j)
     Result.Err(e) => return "cannot run git: " + e.message
@@ -82,6 +78,10 @@ fn branches_load(mut v: BranchesView): String {
   v.job = Option.None
   match j.finish() {
     Result.Ok(out) => {
+      // The one selected now, which may have changed since loading started.
+      if let Option.Some(b) = selected_branch(v) {
+        v.keep = b.name
+      }
       v.branches = git.parse_branches(out)
       branch_rows(mut v)
     }

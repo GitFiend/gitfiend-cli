@@ -54,7 +54,7 @@ fn error(code: i32): os.Error {
 }
 
 // Takes over the terminal: raw mode, the alternate screen, a hidden cursor,
-// mouse reports and bracketed paste. The terminal is given back by `close`,
+// mouse reports, bracketed paste and reports of focus. The terminal is given back by `close`,
 // and also when the program exits or traps without calling it.
 pub fn open(): Result[Term, os.Error] {
   let code = c_enter()

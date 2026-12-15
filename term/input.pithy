@@ -54,6 +54,8 @@ pub enum Event {
   Mouse(MouseEvent)
   Paste(String)
   Resize(i64, i64)
+  // The terminal's window, or its tab or pane, was switched to.
+  Focus
   // File descriptors that `wait` was asked to watch and that can be read.
   Ready(Vec[i32])
 }
@@ -225,6 +227,10 @@ fn parse_csi(b: Vec[u8], i: i64, flush: bool): Parsed {
       Option.Some(k) => Parsed.Done(key_mods(k, mods), n)
       Option.None => Parsed.Skip(n)
     }
+  }
+  // ESC `[I`. Losing the focus, ESC `[O`, is skipped.
+  if fin == 'I' && j == i + 2 {
+    return Parsed.Done(Event.Focus, n)
   }
   if fin == 'Z' {
     return Parsed.Done(key(Key.BackTab), n)

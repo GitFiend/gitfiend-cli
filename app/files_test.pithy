@@ -146,12 +146,18 @@ fn press(c: u32): KeyEvent {
 @test fn a_reload_keeps_the_place() {
   var v = loaded(tree())
   enter_dir(mut v, "src/app", "src/app/b.rs")
-  v.keep = v.rows[v.selected].path
-  set_tree(mut v, tree())
+  v.top = 1
+  v.scroll = 5
+  var changed = tree()
+  changed[4].id = "new"
+  set_tree(mut v, changed)
+  assert_eq(v.top, 1)
+  // The file changed, and is read again at the same place.
+  assert_eq(v.id, "new")
+  assert_eq(v.scroll, 5)
   assert_eq(v.dir, "src/app")
   assert_eq(v.rows[v.selected].path, "src/app/b.rs")
   // A directory that is gone goes up to one still there.
-  v.keep = ""
   set_tree(mut v, [file("src/main.rs", 1)])
   assert_eq(v.dir, "src")
   assert_eq(names(v.rows), ["main.rs"])

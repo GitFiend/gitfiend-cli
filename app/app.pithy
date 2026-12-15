@@ -66,6 +66,10 @@ struct App {
   graph: graph.Graph
   rows: Map[String, i64]
   job: Option[git.LogJob]
+  // The log being loaded again in the background, in place of `commits`
+  // once it is all there.
+  fresh_job: Option[git.LogJob]
+  fresh: Vec[git.Commit]
   // The working tree's changes, shown as a row above the commits when there
   // are any, with the subject of the message being written for them, and
   // what a stopped command left the repository in the middle of.
@@ -118,22 +122,16 @@ struct App {
   flicked: bool
 }
 
-// Runs the application on the repository at `repo`. Returns the exit status.
-pub fn run(repo: String): i32 {
-  let git_dir = match git.git_dir(repo) {
-    Result.Ok(d) => d
-    Result.Err(e) => {
-      os.eprint("gitfiend: " + e)
-      return 1
-    }
-  }
-  var app = App {
+fn new_app(repo: String, git_dir: String): App {
+  return App {
     repo: repo,
     git_dir: git_dir,
     commits: [],
     graph: graph.layout([], []),
     rows: [],
     job: Option.None,
+    fresh_job: Option.None,
+    fresh: [],
     changes: no_changes(),
     draft: "",
     changes_job: Option.None,
@@ -163,6 +161,18 @@ pub fn run(repo: String): i32 {
     last_scroll: 0,
     flicked: false,
   }
+}
+
+// Runs the application on the repository at `repo`. Returns the exit status.
+pub fn run(repo: String): i32 {
+  let git_dir = match git.git_dir(repo) {
+    Result.Ok(d) => d
+    Result.Err(e) => {
+      os.eprint("gitfiend: " + e)
+      return 1
+    }
+  }
+  var app = new_app(repo, git_dir)
   match git.start_log(repo, MAX_COMMITS) {
     Result.Ok(j) => app.job = Option.Some(j)
     Result.Err(e) => {
@@ -238,6 +248,9 @@ fn watched(app: App): Vec[i32] {
     }
     Option.None => {}
   }
+  if let Option.Some(j) = app.fresh_job {
+    fds.append(j.fds())
+  }
   match app.changes_job {
     Option.Some(j) => {
       for fd in j.fds() {
@@ -253,6 +266,7 @@ fn handle(mut app: App, e: Event, page: i64) {
   match e {
     Event.Ready(_) => {
       load_more(mut app)
+      load_fresh(mut app)
       load_changes(mut app)
       if app.status.open {
         status_load(mut app.status)
@@ -266,6 +280,10 @@ fn handle(mut app: App, e: Event, page: i64) {
       if app.files.open {
         files_load(mut app.files)
       }
+      return
+    }
+    Event.Focus => {
+      refresh_quietly(mut app)
       return
     }
     Event.Key(k) => {
@@ -623,6 +641,12 @@ fn refresh(mut app: App) {
     app.selected = CHANGES
     app.top = CHANGES
   }
+  refresh_views(mut app)
+}
+
+// Loads the changes and the open views again. They show what they had until
+// it is in.
+fn refresh_views(mut app: App) {
   restart_changes(mut app)
   if app.status.open {
     reload(mut app.status)
@@ -635,8 +659,85 @@ fn refresh(mut app: App) {
   }
 }
 
+// Loads everything again on returning to the terminal, as the repository
+// may have been changed elsewhere. What is on screen stays until then, and
+// the place in it after.
+fn refresh_quietly(mut app: App) {
+  // Some terminals report the focus as soon as they are asked to, while
+  // everything is being loaded anyway.
+  if app.job != Option.None {
+    return
+  }
+  cancel_fresh(mut app)
+  match git.start_log(app.repo, MAX_COMMITS) {
+    Result.Ok(j) => app.fresh_job = Option.Some(j)
+    Result.Err(e) => app.error = "cannot run git: " + e.message
+  }
+  refresh_views(mut app)
+}
+
+fn cancel_fresh(mut app: App) {
+  if let Option.Some(j) = app.fresh_job {
+    j.cancel()
+  }
+  app.fresh_job = Option.None
+  app.fresh = []
+}
+
+// Reads the log being loaded in the background, and shows it when it is all
+// there.
+fn load_fresh(mut app: App) {
+  var finished = false
+  if mut Option.Some(j) = app.fresh_job {
+    j.pump(mut app.fresh)
+    finished = j.done()
+  }
+  if !finished {
+    return
+  }
+  let Option.Some(j) = app.fresh_job else { return }
+  let commits = app.fresh
+  app.fresh_job = Option.None
+  app.fresh = []
+  match j.finish() {
+    Result.Ok(_) => {
+      app.error = ""
+      replace_log(mut app, commits)
+    }
+    Result.Err(message) => app.error = message
+  }
+}
+
+// Shows `commits` in place of the log, with the same commit selected, at the
+// same height on screen, unless the log is at its top, where it stays to
+// show new commits.
+fn replace_log(mut app: App, commits: Vec[git.Commit]) {
+  if commits == app.commits {
+    return
+  }
+  let at_top = app.top <= first_row(app)
+  let old = app.selected
+  let id = if old >= 0 && old < app.commits.len { app.commits[old].id } else { "" }
+  app.commits = commits
+  app.rows = []
+  relayout(mut app)
+  if id.len > 0 {
+    app.selected = clamp(app.rows[id else old], 0, app.commits.len - 1)
+  }
+  app.top = if at_top { first_row(app) } else { clamp(app.top + app.selected - old, first_row(app), app.commits.len - 1) }
+  // The files of `HEAD` are now those of another commit.
+  if app.files.open && app.files.rev == "HEAD" {
+    for c in app.commits {
+      if is_head(c) {
+        app.files.subject = c.subject
+      }
+    }
+  }
+}
+
 // Loads the log again from the start.
 fn restart_log(mut app: App) {
+  cancel_fresh(mut app)
   match app.job {
     Option.Some(j) => j.cancel()
     Option.None => {}

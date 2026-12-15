@@ -31,9 +31,9 @@ static void on_winch(int sig) {
 }
 
 // The alternate screen, a hidden cursor, mouse buttons and drags in SGR
-// form, and bracketed paste; and the sequence that undoes them.
-static const char ENTER_SEQ[] = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h";
-static const char LEAVE_SEQ[] = "\x1b[0m\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l";
+// form, bracketed paste, and reports of focus; and the sequence that undoes them.
+static const char ENTER_SEQ[] = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h";
+static const char LEAVE_SEQ[] = "\x1b[0m\x1b[?1004l\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l";
 
 int32_t gf_term_write(int32_t fd, const uint8_t *buf, int64_t n);
 

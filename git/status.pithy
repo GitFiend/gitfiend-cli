@@ -48,8 +48,10 @@ pub fn letter(e: Entry): u8 {
   }
 }
 
+// Starts reading the status. It runs in the background at any time, so it
+// does not take the index's lock, which a command run elsewhere may need.
 pub fn start_status(repo: String): Result[Job, os.Error] {
-  return start(repo, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])
+  return start(repo, ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])
 }
 
 // What `start_status`'s job wrote: records ending in a zero byte, a renamed

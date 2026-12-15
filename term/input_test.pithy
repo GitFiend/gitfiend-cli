@@ -132,3 +132,12 @@ fn mods(k: Key, ctrl: bool, alt: bool, shift: bool): Event {
 @test fn bytes_are_shown_readably() {
   assert_eq(shown_bytes("\x1b[<0;1;2Mq\x01".bytes()), "\\e[<0;1;2Mq\\x01")
 }
+
+@test fn focus() {
+  assert(only("\x1b[I") == Event.Focus)
+  // Losing it is not an event, and the click that gives it comes after.
+  assert_eq(events("\x1b[O", true).len, 0)
+  let es = events("\x1b[I\x1b[<0;3;4M", false)
+  assert_eq(es.len, 2)
+  assert(es[0] == Event.Focus)
+}

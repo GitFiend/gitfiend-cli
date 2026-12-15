@@ -52,8 +52,6 @@ struct FilesView {
   width: i64
   // On a narrow screen, whether the file is shown rather than the list.
   detail: bool
-  // After a reload, select this row again if it is still there.
-  keep: String
 }
 
 fn closed_files(): FilesView {
@@ -79,7 +77,6 @@ fn closed_files(): FilesView {
     scroll: 0,
     width: 0,
     detail: false,
-    keep: "",
   }
 }
 
@@ -114,9 +111,6 @@ fn reload_files(mut v: FilesView) {
   }
   v.tree_job = Option.None
   v.error = ""
-  if v.selected < v.rows.len {
-    v.keep = v.rows[v.selected].path
-  }
   match git.start_tree(v.repo, v.rev) {
     Result.Ok(j) => v.tree_job = Option.Some(j)
     Result.Err(e) => v.error = "cannot run git: " + e.message
@@ -172,7 +166,13 @@ fn files_load(mut v: FilesView) {
   }
 }
 
+// Shows a tree just listed, keeping the place in the one before.
 fn set_tree(mut v: FilesView, entries: Vec[git.TreeEntry]) {
+  if v.loaded && entries == v.entries {
+    return
+  }
+  let keep = if v.selected < v.rows.len { v.rows[v.selected].path } else { "" }
+  let top = v.top
   v.entries = entries
   v.loaded = true
   // A directory that is gone goes up to one that is still there.
@@ -186,8 +186,11 @@ fn set_tree(mut v: FilesView, entries: Vec[git.TreeEntry]) {
       v.id = ""
     }
   }
-  enter_dir(mut v, dir, v.keep)
-  v.keep = ""
+  let same = dir == v.dir
+  enter_dir(mut v, dir, keep)
+  if same {
+    v.top = clamp(top, 0, v.selected)
+  }
   if v.rows.len == 0 {
     clear_file(mut v)
   }
@@ -279,7 +282,10 @@ fn show_selected(mut v: FilesView) {
   if e.path == v.path && e.id == v.id {
     return
   }
+  // A file that changed is read again at the same place.
+  let at = if e.path == v.path { v.scroll } else { 0 }
   clear_file(mut v)
+  v.scroll = at
   v.path = e.path
   v.id = e.id
   if e.kind == git.TreeKind.Submodule {
@@ -312,6 +318,7 @@ fn set_contents(mut v: FilesView, bytes: Vec[u8]) {
     return
   }
   v.lines = file_view_lines(v.path, bytes)
+  v.scroll = clamp(v.scroll, 0, file_rows(v).len - 1)
   if v.lines.len == 0 {
     v.note = "Empty file"
   }
@@ -531,7 +538,7 @@ fn draw_files_view(mut b: term.Buffer, v: FilesView) {
     b.put(x0 + 1, 1, w, v.note, fg(DIM))
   }
 
-  let loading = v.tree_job != Option.None || v.blob_job != Option.None
+  let loading = !v.loaded || v.blob_job != Option.None
   let text = if v.error.len > 0 { v.error } else if loading { "loading…" } else { "" }
   draw_bar(mut b, text, if v.error.len > 0 { ERROR } else { DIM }, files_hints(v, w))
 }
