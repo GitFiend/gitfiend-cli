@@ -136,6 +136,18 @@ fn file_diff_args(s: Status, e: Entry): Vec[String] {
   return args
 }
 
+@name("gf_file_stamp") extern fn c_file_stamp(path: cstr): i64
+
+// A number for each entry that changes when its file is written to, which
+// the status does not show of a file that was changed already.
+pub fn file_stamps(repo: String, s: Status): Vec[i64] {
+  var out: Vec[i64] = []
+  for e in s.entries {
+    out.push(c_file_stamp(repo + "/" + e.path))
+  }
+  return out
+}
+
 // ---- changing the index ----
 
 // A file to commit only some hunks of: those whose `hunk_key` is not in

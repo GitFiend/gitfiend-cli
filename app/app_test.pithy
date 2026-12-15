@@ -267,3 +267,42 @@ fn log_of(ids: Vec[String]): Vec[git.Commit] {
   assert_eq(app.selected, CHANGES)
   assert_eq(app.top, CHANGES)
 }
+
+@test fn refreshes_are_spaced_out() {
+  let ms: i64 = 1000000
+  assert_eq(refresh_wait(true, 30 * ms), 3000 * ms)
+  assert_eq(refresh_wait(false, 30 * ms), 10000 * ms)
+  // A slow repository rests for longer, up to a minute.
+  assert_eq(refresh_wait(true, 1000 * ms), 20000 * ms)
+  assert_eq(refresh_wait(true, 9000 * ms), 60000 * ms)
+}
+
+@test fn a_refresh_waits_for_its_time_and_for_the_menu() {
+  let s: i64 = 1000000000
+  var app = new_app(".", "")
+  app.refresh_started = 10 * s
+  // The first call notes when loading ended.
+  assert_eq(refresh_if_due(mut app, 10 * s), 3001)
+  assert_eq(refresh_if_due(mut app, 12 * s), 1001)
+  app.focused = false
+  assert_eq(refresh_if_due(mut app, 14 * s), 6001)
+  app.menu = true
+  assert_eq(refresh_if_due(mut app, 30 * s), -1)
+  assert(app.fresh_job == Option.None)
+}
+
+@test fn the_hunk_selected_is_found_again() {
+  let head = "diff --git a/x b/x\n--- a/x\n+++ b/x\n"
+  let first = "@@ -1 +1 @@\n-a\n+b\n"
+  let second = "@@ -9 +9 @@\n-c\n+d\n"
+  var v = closed_status()
+  v.has_file = true
+  v.file = git.parse_diff(head + second)[0]
+  let key = selected_hunk_key(v)
+  // A hunk comes before it.
+  v.file = git.parse_diff(head + first + second)[0]
+  v.status.entries = [git.Entry { kind: git.EntryKind.Changed, path: "x", orig_path: "", staged: '.', unstaged: 'M' }]
+  keep_hunk(mut v, key)
+  assert_eq(selected_hunk_key(v), key)
+  assert_eq(v.hunk, 1)
+}

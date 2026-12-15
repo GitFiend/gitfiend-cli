@@ -29,6 +29,9 @@ struct StatusView {
   op: git.Operation
   job: Option[git.Job]
   status: git.Status
+  // The changed files' stamps when the status was loaded, to tell when one
+  // is written to again.
+  stamps: Vec[i64]
   rows: Vec[Row]
   selected: i64
   // The diff of every file, loaded one at a time by `diff_job`, for the
@@ -73,6 +76,7 @@ fn closed_status(): StatusView {
     op: git.Operation.Nothing,
     job: Option.None,
     status: git.Status { branch: "", upstream: "", ahead: 0, behind: 0, entries: [], initial: false },
+    stamps: [],
     rows: [],
     selected: 0,
     diff_job: Option.None,
@@ -272,6 +276,7 @@ fn status_load(mut v: StatusView) {
       Result.Ok(out) => {
         let old = v.status
         v.status = git.parse_status(out)
+        v.stamps = git.file_stamps(v.repo, v.status)
         var paths: Vec[String] = []
         for e in v.status.entries {
           paths.push(e.path)
@@ -296,6 +301,7 @@ fn status_load(mut v: StatusView) {
     let e = v.loading
     v.loading = -1
     if e >= 0 && e < v.diffs.len {
+      let hunk = selected_hunk_key(v)
       v.fresh[e] = true
       match j.finish_diff() {
         Result.Ok(out) => {
@@ -310,12 +316,32 @@ fn status_load(mut v: StatusView) {
       }
       build_lines(mut v)
       sync_file(mut v)
-      v.hunk = clamp(v.hunk, 0, max(hunk_count(v) - 1, 0))
+      keep_hunk(mut v, hunk)
     } else {
       j.cancel()
     }
   }
   load_next(mut v)
+}
+
+// What the hunk selected changes, to find it again in a newer diff, or "".
+fn selected_hunk_key(v: StatusView): String {
+  if !v.has_file {
+    return ""
+  }
+  let keys = v.file.hunk_keys()
+  return if v.hunk < keys.len { keys[v.hunk] } else { "" }
+}
+
+// Selects the hunk with this key again, as hunks before it may have come or
+// gone, or else the one at the same place.
+fn keep_hunk(mut v: StatusView, key: String) {
+  v.hunk = clamp(v.hunk, 0, max(hunk_count(v) - 1, 0))
+  if v.has_file && selected_hunk_key(v) != key {
+    if let Option.Some(i) = v.file.hunk_keys().find(key) {
+      v.hunk = i
+    }
+  }
 }
 
 // After a reload, keeps each file's diff from before, until it is loaded

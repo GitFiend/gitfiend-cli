@@ -157,6 +157,7 @@ fn describe(e: Event): String {
     Event.Paste(p) => "paste of " + p.len.str() + " bytes"
     Event.Resize(w, h) => "resize to " + w.str() + "×" + h.str()
     Event.Focus => "focus"
+    Event.Blur => "blur"
     Event.Ready(_) => "ready"
   }
 }

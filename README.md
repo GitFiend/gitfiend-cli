@@ -34,7 +34,7 @@ When gitfiend starts with changes in the working tree, it opens on them, showing
 
 The changes have a message, as a commit does: the first entry of their list. What is written there is kept in the git directory, so it survives quitting, until `c` commits with it. With no message, `c` opens the message for writing; `esc`, then `c` again, commits.
 
-Switching to gitfiend's window or tab loads the repository again, keeping the place on screen, so changes made elsewhere show up. The terminal has to report focus: most do, and tmux does with `set -g focus-events on`.
+Changes made elsewhere show up by themselves, keeping the place on screen: the repository is loaded again every 3 seconds, or every 10 while the terminal does not have the focus, less often when loading is slow, and on switching to gitfiend's window or tab. The terminal has to report focus for the last, and to slow down without it: most do, and tmux does with `set -g focus-events on`.
 
 The top bar shows the branch `HEAD` is on and its upstream, with `↑` the commits to push and `↓` the commits to pull, as of the last fetch.
 

@@ -28,6 +28,17 @@ const GRAPH_MAX = 24
 // commit's index.
 const CHANGES = -1
 
+// How long to wait between loading the repository again, while the terminal
+// has the focus, and while it does not, when it may be out of sight: a
+// terminal does not say. One that does not report focus counts as having it.
+const REFRESH_NS: i64 = 3000000000
+const REFRESH_AWAY_NS: i64 = 10000000000
+
+// The wait is at least this many times how long loading takes, so that a big
+// repository does not keep git running, up to a longest wait.
+const REFRESH_REST = 20
+const REFRESH_MOST_NS: i64 = 60000000000
+
 // What a view asks the application to do.
 enum Action {
   Nothing
@@ -70,6 +81,17 @@ struct App {
   // once it is all there.
   fresh_job: Option[git.LogJob]
   fresh: Vec[git.Commit]
+  // Whether the terminal has the focus, as far as it says.
+  focused: bool
+  // When loading everything again last started, 0 once it is done; then when
+  // it was done, and how long it took.
+  refresh_started: i64
+  refreshed_at: i64
+  refresh_took: i64
+  // Whether the refresh going on was started by the timer, so that the open
+  // views are only loaded again if it finds something new, and whether it has.
+  timed: bool
+  found_new: bool
   // The working tree's changes, shown as a row above the commits when there
   // are any, with the subject of the message being written for them, and
   // what a stopped command left the repository in the middle of.
@@ -132,6 +154,12 @@ fn new_app(repo: String, git_dir: String): App {
     job: Option.None,
     fresh_job: Option.None,
     fresh: [],
+    focused: true,
+    refresh_started: time.monotonic_ns(),
+    refreshed_at: 0,
+    refresh_took: 0,
+    timed: false,
+    found_new: false,
     changes: no_changes(),
     draft: "",
     changes_job: Option.None,
@@ -209,7 +237,8 @@ pub fn run(repo: String): i32 {
       t.frame.shade(p.x, p.y, p.w, p.h, PRESSED)
     }
     t.present()
-    let Option.Some(e) = t.wait(watched(app), -1) else { continue }
+    let ms = refresh_if_due(mut app, time.monotonic_ns())
+    let Option.Some(e) = t.wait(watched(app), ms) else { continue }
     let Option.Some(ev) = pointer(mut app, t.frame, e) else { continue }
     handle(mut app, ev, t.frame.height - 2)
     if app.run_next.len > 0 {
@@ -282,7 +311,12 @@ fn handle(mut app: App, e: Event, page: i64) {
       }
       return
     }
+    Event.Blur => {
+      app.focused = false
+      return
+    }
     Event.Focus => {
+      app.focused = true
       refresh_quietly(mut app)
       return
     }
@@ -641,13 +675,13 @@ fn refresh(mut app: App) {
     app.selected = CHANGES
     app.top = CHANGES
   }
-  refresh_views(mut app)
+  restart_changes(mut app)
+  reload_views(mut app)
+  note_refresh(mut app, false)
 }
 
-// Loads the changes and the open views again. They show what they had until
-// it is in.
-fn refresh_views(mut app: App) {
-  restart_changes(mut app)
+// Loads the open views again. They show what they had until it is in.
+fn reload_views(mut app: App) {
   if app.status.open {
     reload(mut app.status)
   }
@@ -668,12 +702,70 @@ fn refresh_quietly(mut app: App) {
   if app.job != Option.None {
     return
   }
+  start_fresh(mut app)
+  reload_views(mut app)
+  note_refresh(mut app, false)
+}
+
+// Loads the log, in the background, and the changes again.
+fn start_fresh(mut app: App) {
   cancel_fresh(mut app)
   match git.start_log(app.repo, MAX_COMMITS) {
     Result.Ok(j) => app.fresh_job = Option.Some(j)
     Result.Err(e) => app.error = "cannot run git: " + e.message
   }
-  refresh_views(mut app)
+  restart_changes(mut app)
+}
+
+fn note_refresh(mut app: App, timed: bool) {
+  app.refresh_started = time.monotonic_ns()
+  app.timed = timed
+  app.found_new = false
+}
+
+// Loads the log and the changes again when it is time to, at `now`, and the
+// open views once something new is found. Returns how many milliseconds to
+// wait for events before calling this again, or -1 for until one comes.
+fn refresh_if_due(mut app: App, now: i64): i64 {
+  if app.job != Option.None || app.fresh_job != Option.None || app.changes_job != Option.None {
+    return -1
+  }
+  if app.refresh_started > 0 {
+    app.refresh_took = now - app.refresh_started
+    app.refresh_started = 0
+    app.refreshed_at = now
+    if app.timed && (app.found_new || files_written(app.status)) {
+      reload_views(mut app)
+    }
+    app.timed = false
+  }
+  // Nothing moves under a question or the menu, and a view still loading is
+  // left to finish. The key or the output that ends either calls this again.
+  if app.ask != Option.None || app.menu || views_loading(app) {
+    return -1
+  }
+  let left = app.refreshed_at + refresh_wait(app.focused, app.refresh_took) - now
+  if left > 0 {
+    return left / 1000000 + 1
+  }
+  start_fresh(mut app)
+  note_refresh(mut app, true)
+  return -1
+}
+
+// How long to wait after a refresh that took `took` before the next.
+fn refresh_wait(focused: bool, took: i64): i64 {
+  return clamp(took * REFRESH_REST, if focused { REFRESH_NS } else { REFRESH_AWAY_NS }, REFRESH_MOST_NS)
+}
+
+fn views_loading(app: App): bool {
+  return status_fds(app.status).len > 0 || branches_fds(app.branches).len > 0 || files_fds(app.files).len > 0
+}
+
+// Whether a changed file on screen has been written to since its diff was
+// loaded.
+fn files_written(v: StatusView): bool {
+  return v.open && git.file_stamps(v.repo, v.status) != v.stamps
 }
 
 fn cancel_fresh(mut app: App) {
@@ -715,6 +807,7 @@ fn replace_log(mut app: App, commits: Vec[git.Commit]) {
   if commits == app.commits {
     return
   }
+  app.found_new = true
   let at_top = app.top <= first_row(app)
   let old = app.selected
   let id = if old >= 0 && old < app.commits.len { app.commits[old].id } else { "" }
@@ -850,6 +943,7 @@ fn load_changes(mut app: App) {
   let Option.Some(j) = app.changes_job else { return }
   app.changes_job = Option.None
   let had = has_changes(app)
+  let before = app.changes
   let first = !app.changes_loaded
   match j.finish() {
     Result.Ok(out) => {
@@ -861,7 +955,11 @@ fn load_changes(mut app: App) {
       say_error(mut app, message)
     }
   }
+  let op = app.op
   app.op = git.operation(app.git_dir)
+  if app.changes != before || app.op != op {
+    app.found_new = true
+  }
   app.draft = subject(read_message(app.git_dir))
   let have = has_changes(app)
   // At the start, with changes, show them, and on a narrow screen their
