@@ -168,4 +168,35 @@ fn press(c: u32): KeyEvent {
   // A tap on a row on screen selects it.
   files_mouse(mut v, MouseKind.Press(0), 2, 3, 120, 10)
   assert_eq(v.selected, 18)
+  // Scrolling over the list moves the selection, as in the other lists,
+  // and the list follows it.
+  files_mouse(mut v, MouseKind.ScrollDown, 2, 3, 120, 10)
+  assert_eq(v.selected, 19)
+  for i in 0..20 {
+    files_mouse(mut v, MouseKind.ScrollDown, 2, 3, 120, 10)
+  }
+  assert_eq(v.selected, 29)
+  assert_eq(v.top, 20)
+  files_mouse(mut v, MouseKind.ScrollUp, 2, 3, 120, 10)
+  assert_eq(v.selected, 28)
+}
+
+@test fn scrolling_a_short_list_moves_the_selection() {
+  var v = loaded(tree())
+  files_mouse(mut v, MouseKind.ScrollDown, 2, 3, 120, 20)
+  assert_eq(v.rows[v.selected].path, "zz")
+}
+
+@test fn back_from_the_top_names_where_it_was_opened() {
+  var v = loaded(tree())
+  v.from = "commit"
+  assert_eq(files_back_hint(v).button, "‹ commit")
+}
+
+@test fn a_commit_is_head_or_its_id() {
+  var c = closed_view().commit
+  c.id = "abc"
+  assert_eq(files_rev(c), "abc")
+  c.refs = [git.Ref { kind: git.RefKind.Branch, name: "main", head: true }]
+  assert_eq(files_rev(c), "HEAD")
 }

@@ -181,10 +181,11 @@ pub fn run(repo: String): i32 {
   while app.running {
     if app.status.open {
       draw_status(mut t.frame, app.status)
+    } else if app.files.open {
+      // Before the commit, which it may have been opened from.
+      draw_files_view(mut t.frame, app.files)
     } else if app.view.open {
       draw_view(mut t.frame, app.view)
-    } else if app.files.open {
-      draw_files_view(mut t.frame, app.files)
     } else if app.branches.open {
       draw_branches(mut t.frame, mut app.branches, app.changes)
     } else {
@@ -307,17 +308,6 @@ fn handle(mut app: App, e: Event, page: i64) {
       }
       _ => Action.Nothing
     }
-  } else if app.view.open {
-    // The message and the diff wrap as they are drawn, for scrolling.
-    app.view.width = app_width()
-    match e {
-      Event.Key(k) => if view_key(mut app.view, k, page, app_width()) { Action.Nothing } else { Action.Close }
-      Event.Mouse(m) => {
-        view_mouse(mut app.view, m.kind, m.x, m.y, app_width(), page)
-        Action.Nothing
-      }
-      _ => Action.Nothing
-    }
   } else if app.files.open {
     // The file wraps as it is drawn, for scrolling.
     app.files.width = app_width()
@@ -325,6 +315,26 @@ fn handle(mut app: App, e: Event, page: i64) {
       Event.Key(k) => if files_key(mut app.files, k, page, app_width()) { Action.Nothing } else { Action.Close }
       Event.Mouse(m) => {
         files_mouse(mut app.files, m.kind, m.x, m.y, app_width(), page)
+        Action.Nothing
+      }
+      _ => Action.Nothing
+    }
+  } else if app.view.open {
+    // The message and the diff wrap as they are drawn, for scrolling.
+    app.view.width = app_width()
+    match e {
+      Event.Key(k) => {
+        if k.key == Key.Char('t') {
+          app.files = open_files(app.repo, files_rev(app.view.commit), app.view.commit.subject, "commit")
+          Action.Nothing
+        } else if view_key(mut app.view, k, page, app_width()) {
+          Action.Nothing
+        } else {
+          Action.Close
+        }
+      }
+      Event.Mouse(m) => {
+        view_mouse(mut app.view, m.kind, m.x, m.y, app_width(), page)
         Action.Nothing
       }
       _ => Action.Nothing
@@ -367,10 +377,10 @@ fn act(mut app: App, a: Action) {
         save_message(mut app.status)
         app.status = closed_status()
         restart_changes(mut app)
-      } else if app.view.open {
-        app.view = closed_view()
       } else if app.files.open {
         close_files(mut app.files)
+      } else if app.view.open {
+        app.view = closed_view()
       } else if app.branches.open {
         app.branches = closed_branches()
       }
@@ -807,7 +817,7 @@ fn key(mut app: App, k: KeyEvent, page: i64): Action {
     Key.Char('G') | Key.End => move(mut app, app.commits.len)
     Key.Char('s') => app.status = open_status(app.repo, app.git_dir)
     Key.Char('b') => app.branches = open_branches(app.repo)
-    Key.Char('t') => app.files = open_files(app.repo, "HEAD")
+    Key.Char('t') => open_selected_files(mut app)
     Key.Char('r') => refresh(mut app)
     _ => {}
   }
@@ -828,6 +838,21 @@ fn key(mut app: App, k: KeyEvent, page: i64): Action {
     Key.Char('i') => rebase_after(app, c)
     _ => Action.Nothing
   }
+}
+
+// Opens the files of the commit selected, or of `HEAD` from the changes row.
+fn open_selected_files(mut app: App) {
+  if app.selected >= 0 && app.selected < app.commits.len {
+    let c = app.commits[app.selected]
+    app.files = open_files(app.repo, files_rev(c), c.subject, "commits")
+  } else {
+    app.files = open_files(app.repo, "HEAD", "", "commits")
+  }
+}
+
+// What the files view calls commit `c`: `HEAD` when it is that, or its id.
+fn files_rev(c: git.Commit): String {
+  return if is_head(c) { "HEAD" } else { c.id }
 }
 
 // Rebases the commits after `c` interactively. `c` must be on the current
@@ -1234,11 +1259,11 @@ fn current_hints(app: App): Vec[Hint] {
   if app.status.open {
     return status_hints(app.status, app_width())
   }
-  if app.view.open {
-    return view_hints(app.view, app_width())
-  }
   if app.files.open {
     return files_hints(app.files, app_width())
+  }
+  if app.view.open {
+    return view_hints(app.view, app_width())
   }
   if app.branches.open {
     return branches_hints(app.changes)

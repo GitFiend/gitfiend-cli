@@ -1,8 +1,8 @@
-// The files view: the files of `HEAD`'s tree, one directory at a time, on
+// The files view: the files of `HEAD`, or of another commit, one directory at a time, on
 // the left, and on the right the file selected, highlighted, with its line
 // numbers. On a narrow screen it shows either the list or the file, as the
 // commit view does. Going back goes up a directory, and from the top back
-// to the log.
+// to the log, or to the commit it was opened from.
 
 import "gitfiend/git"
 import "gitfiend/hl"
@@ -25,8 +25,11 @@ const MAX_FILE = 1000000
 struct FilesView {
   open: bool
   repo: String
-  // The commit whose files are shown.
+  // The commit whose files are shown, `HEAD` or an id, and its subject.
   rev: String
+  subject: String
+  // Where going back from the top leads, for its button.
+  from: String
   tree_job: Option[git.Job]
   loaded: bool
   entries: Vec[git.TreeEntry]
@@ -59,6 +62,8 @@ fn closed_files(): FilesView {
     open: false,
     repo: "",
     rev: "",
+    subject: "",
+    from: "commits",
     tree_job: Option.None,
     loaded: false,
     entries: [],
@@ -79,11 +84,13 @@ fn closed_files(): FilesView {
   }
 }
 
-fn open_files(repo: String, rev: String): FilesView {
+fn open_files(repo: String, rev: String, subject: String, from: String): FilesView {
   var v = closed_files()
   v.open = true
   v.repo = repo
   v.rev = rev
+  v.subject = subject
+  v.from = from
   reload_files(mut v)
   return v
 }
@@ -453,14 +460,14 @@ fn files_mouse(mut v: FilesView, kind: MouseKind, x: i64, y: i64, w: i64, page: 
   match kind {
     MouseKind.ScrollUp => {
       if x < list_w {
-        v.top = clamp(v.top - 3, 0, v.rows.len - page)
+        select_file_row(mut v, v.selected - 1, page)
       } else {
         scroll_file(mut v, -3, page)
       }
     }
     MouseKind.ScrollDown => {
       if x < list_w {
-        v.top = clamp(v.top + 3, 0, v.rows.len - page)
+        select_file_row(mut v, v.selected + 1, page)
       } else {
         scroll_file(mut v, 3, page)
       }
@@ -490,11 +497,12 @@ fn draw_files_view(mut b: term.Buffer, v: FilesView) {
   let bar = with_bg(fg(TEXT), BAR)
   b.fill(0, 0, w, 1, bar)
   var x = b.put(1, 0, w, "Files", with_bold(bar))
-  x = b.put(x + 2, 0, w, v.rev, with_bold(with_bg(fg(TAG), BAR)))
+  x = b.put(x + 2, 0, w, v.rev[..min(8, v.rev.len)], with_bold(with_bg(fg(TAG), BAR)))
   let p = panes(w, v.detail)
   // With only the file shown, the top bar says which it is.
   let place = if p.list == 0 && v.path.len > 0 { v.path } else { "/" + v.dir }
-  b.put(x + 2, 0, w - 1, place, bar)
+  x = b.put(x + 2, 0, w - 1, place, bar)
+  b.put(x + 2, 0, w - 1, v.subject, with_bg(fg(DIM), BAR))
 
   let body_h = h - 2
   if p.list > 0 {
@@ -558,10 +566,11 @@ fn draw_file_list(mut b: term.Buffer, v: FilesView, lw: i64, body_h: i64) {
   }
 }
 
-// The way back: up to the parent directory, or to the log from the top.
+// The way back: up to the parent directory, or from the top to where the
+// view was opened.
 fn files_back_hint(v: FilesView): Hint {
   if v.dir.len == 0 {
-    return back("commits")
+    return back(v.from)
   }
   let up = parent_dir(v.dir)
   return back(if up.len == 0 { "/" } else { base_name(up) })
