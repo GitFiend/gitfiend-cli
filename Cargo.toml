@@ -1,0 +1,25 @@
+# Builds gitfiend with Cargo alone, for people without the Pithy compiler:
+# Cargo fetches and builds the compiler, and `cargo/build.rs` runs it.
+
+[package]
+name = "gitfiend"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+description = "A terminal git client"
+repository = "https://github.com/GitFiend/gitfiend-cli"
+publish = false
+build = "cargo/build.rs"
+
+[[bin]]
+name = "gitfiend"
+path = "cargo/main.rs"
+test = false
+
+# The version of Pithy this is known to build with. To move to another, push
+# it, change `rev`, and run `cargo build` to update `Cargo.lock`.
+[build-dependencies]
+pithy = { git = "https://github.com/GitFiend/pithy.git", rev = "d6b33235cffa9129a8251ec2f38b3b50262984b3" }
+
+[profile.release]
+strip = true

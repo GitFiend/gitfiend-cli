@@ -2,10 +2,34 @@
 
 A terminal version of GitFiend, written in Pithy. See [docs/plan.md](docs/plan.md).
 
+## Install
+
+With [Rust](https://rustup.rs) 1.99 or later, a C compiler (`cc`) and git:
+
 ```
-pithy build --release
-cd some/repo && path/to/gitfiend
+cargo install --git https://github.com/GitFiend/gitfiend-cli --locked
+cd some/repo && gitfiend
 ```
+
+This also fetches and builds the Pithy compiler, which is only used for the build and is not installed. To update, run it again. Windows is not supported.
+
+## Develop
+
+Working on gitfiend needs the Pithy compiler itself, at the `rev` in [Cargo.toml](Cargo.toml) or later:
+
+```
+cargo install --git https://github.com/GitFiend/pithy.git --rev <rev> --locked pithy
+```
+
+Then, in this repository:
+
+```
+pithy build --release   # makes ./gitfiend
+pithy test app          # and git, graph, hl, term
+pithy install           # puts gitfiend in ~/.local/bin
+```
+
+`cargo build --release` works here too, and makes `target/release/gitfiend`.
 
 ## Keys
 
