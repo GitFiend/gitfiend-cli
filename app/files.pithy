@@ -37,8 +37,7 @@ struct FilesView {
   dir: String
   rows: Vec[FileRow]
   selected: i64
-  // The first row of the list shown, which scrolls apart from the
-  // selection.
+  // The first row of the list shown, which follows the selection.
   top: i64
   // The file shown, or being read, by its path and object id.
   blob_job: Option[git.Job]
