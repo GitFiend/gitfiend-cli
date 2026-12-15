@@ -8,8 +8,8 @@
 // `A` aborts it.
 
 import "os"
-import "gitfiend/git"
-import "gitfiend/term" { Color, Key, KeyEvent, MouseKind, Style, fg, with_bg, with_bold, with_reverse }
+import "pgit/git"
+import "pgit/term" { Color, Key, KeyEvent, MouseKind, Style, fg, with_bg, with_bold, with_reverse }
 
 // A row of the list: the heading, a file, or the message.
 struct Row {
@@ -116,7 +116,7 @@ fn open_status(repo: String, git_dir: String): StatusView {
 // ---- the message ----
 
 fn message_path(git_dir: String): String {
-  return git_dir + "/gitfiend-message"
+  return git_dir + "/pgit-message"
 }
 
 // The commit message being written, or "" for none.
@@ -127,7 +127,7 @@ fn read_message(git_dir: String): String {
   }
 }
 
-// Keeps the message for when gitfiend is next opened, until it is committed.
+// Keeps the message for when pgit is next opened, until it is committed.
 fn save_message(mut v: StatusView) {
   let path = message_path(v.git_dir)
   let r = if v.msg.text.trim().len == 0 {

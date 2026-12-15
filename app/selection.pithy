@@ -126,7 +126,7 @@ fn keep_hunks(mut s: Selection, path: String, keys: Vec[String]) {
 // ---- keeping it ----
 
 fn selection_path(git_dir: String): String {
-  return git_dir + "/gitfiend-left-out"
+  return git_dir + "/pgit-left-out"
 }
 
 // Records ending in a zero byte: `f` and a path for a file, or `h`, a path

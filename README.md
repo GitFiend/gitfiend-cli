@@ -1,4 +1,4 @@
-# GitFiend CLI
+# Pithygit
 
 A terminal version of GitFiend, written in Pithy. See [docs/plan.md](docs/plan.md).
 
@@ -7,15 +7,15 @@ A terminal version of GitFiend, written in Pithy. See [docs/plan.md](docs/plan.m
 With [Rust](https://rustup.rs) 1.99 or later, a C compiler (`cc`) and git:
 
 ```
-cargo install --git https://github.com/GitFiend/gitfiend-cli --locked
-cd some/repo && gitfiend
+cargo install --git https://github.com/GitFiend/pithygit --locked
+cd some/repo && pgit
 ```
 
 This also fetches and builds the Pithy compiler, which is only used for the build and is not installed. To update, run it again. Windows is not supported.
 
 ## Develop
 
-Working on gitfiend needs the Pithy compiler itself, at the `rev` in [Cargo.toml](Cargo.toml) or later:
+Working on pgit needs the Pithy compiler itself, at the `rev` in [Cargo.toml](Cargo.toml) or later:
 
 ```
 cargo install --git https://github.com/GitFiend/pithy.git --rev <rev> --locked pithy
@@ -24,12 +24,12 @@ cargo install --git https://github.com/GitFiend/pithy.git --rev <rev> --locked p
 Then, in this repository:
 
 ```
-pithy build --release   # makes ./gitfiend
+pithy build --release   # makes ./pgit
 pithy test app          # and git, graph, hl, term
-pithy install           # puts gitfiend in ~/.local/bin
+pithy install           # puts pgit in ~/.local/bin
 ```
 
-`cargo build --release` works here too, and makes `target/release/gitfiend`.
+`cargo build --release` works here too, and makes `target/release/pgit`.
 
 ## Keys
 
@@ -44,7 +44,7 @@ pithy install           # puts gitfiend in ~/.local/bin
 
 The bottom bar shows the keys that fit. `?` or `F1`, or the `≡` button at its right, opens a menu of every action in the view; `j`/`k` and `enter` pick one, or press its key. The keys on the bar and the menu's items can be clicked or tapped. Every view has a button at the bar's left, `‹` and where it goes (`‹ commits`, `‹ files`, `‹ done`), which does what `esc` does: back one step. In the log it is `‹ quit`. Questions have `yes` and `no` buttons.
 
-Some terminals on phones and tablets, such as Rex, send swipes as scrolling and do not send taps. Until gitfiend sees a click or a tap, with its release, a swipe that starts on a button (a key on the bar, `‹`, `≡`, a menu item, `yes` or `no`) presses it, and the rest of that swipe does nothing. To see what a terminal sends, run with `GITFIEND_INPUT_LOG=path`, which writes the bytes read to that file.
+Some terminals on phones and tablets, such as Rex, send swipes as scrolling and do not send taps. Until pgit sees a click or a tap, with its release, a swipe that starts on a button (a key on the bar, `‹`, `≡`, a menu item, `yes` or `no`) presses it, and the rest of that swipe does nothing. To see what a terminal sends, run with `PGIT_INPUT_LOG=path`, which writes the bytes read to that file.
 
 Below 100 columns, the commit and changes views show either their list of files or a file's diff, across the screen. `enter` in a commit, or `tab` in the changes, shows the diff, as does a tap on the file already selected; `esc` goes back to the list. Diffs there show one line number, without `+` or `-`, and hunk headings are cut to where they start and the code they are in. The diff of a commit, or of the changes, is every file's, one after another, each under a heading: scrolling goes on from one file to the next, and the file selected is the one at the top. In a commit, `j`/`k` go to the next or previous file's heading; in the changes' hunks, they go on from a file's last hunk to the next file's first, and the hunk selected follows scrolling. At any width, a diff line too long for its pane wraps, at a space when there is one, with its line numbers on its first row only.
 
@@ -54,11 +54,11 @@ When the working tree has changes, they are a row above the commits, with a line
 
 Nothing needs staging: a commit takes every change in the working tree, new files included, except what is left out in the changes view, as whole files (`[ ]`) or single hunks (`[-]` for a file partly left out). What is left out is kept until the file is no longer changed. Git's index is set to match only when committing, so anything staged some other way is replaced by the changes view's choice. After a stopped merge or rebase, the commit takes every change.
 
-When gitfiend starts with changes in the working tree, it opens on them, showing their diff on a narrow screen; `‹ commits` goes to the log.
+When pgit starts with changes in the working tree, it opens on them, showing their diff on a narrow screen; `‹ commits` goes to the log.
 
 The changes have a message, as a commit does: the first entry of their list. What is written there is kept in the git directory, so it survives quitting, until `c` commits with it. With no message, `c` opens the message for writing; `esc`, then `c` again, commits.
 
-Changes made elsewhere show up by themselves, keeping the place on screen: the repository is loaded again every 3 seconds, or every 10 while the terminal does not have the focus, less often when loading is slow, and on switching to gitfiend's window or tab. The terminal has to report focus for the last, and to slow down without it: most do, and tmux does with `set -g focus-events on`.
+Changes made elsewhere show up by themselves, keeping the place on screen: the repository is loaded again every 3 seconds, or every 10 while the terminal does not have the focus, less often when loading is slow, and on switching to pgit's window or tab. The terminal has to report focus for the last, and to slow down without it: most do, and tmux does with `set -g focus-events on`.
 
 The top bar shows the branch `HEAD` is on and its upstream, with `↑` the commits to push and `↓` the commits to pull, as of the last fetch.
 

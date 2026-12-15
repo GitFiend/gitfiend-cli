@@ -1,5 +1,5 @@
-import "gitfiend/git"
-import "gitfiend/term" { Key, KeyEvent }
+import "pgit/git"
+import "pgit/term" { Key, KeyEvent }
 
 @test fn ages() {
   let now: i64 = 1000000000

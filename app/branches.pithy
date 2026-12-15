@@ -1,8 +1,8 @@
 // The branches view: local and remote branches, with what each tracks.
 // Branches are checked out, made, deleted, merged and rebased onto here.
 
-import "gitfiend/git"
-import "gitfiend/term" { Key, KeyEvent, MouseKind, fg, with_bg, with_bold }
+import "pgit/git"
+import "pgit/term" { Key, KeyEvent, MouseKind, fg, with_bg, with_bold }
 
 // A row of the list: a section's heading, or a branch.
 struct BranchRow {

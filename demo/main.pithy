@@ -7,7 +7,7 @@
 // a click selects; q or Ctrl+C quits, and ! traps on purpose.
 
 import "os"
-import "gitfiend/term" {
+import "pgit/term" {
   Color,
   Event,
   Key,
@@ -118,7 +118,7 @@ fn draw(mut b: term.Buffer, mut s: State) {
   }
   let head = with_bold(with_bg(fg(rgb(220, 220, 220)), HEADER))
   b.fill(0, 0, w, 1, head)
-  b.put(1, 0, w, "gitfiend term demo", head)
+  b.put(1, 0, w, "pgit term demo", head)
   let size = w.str() + "×" + h.str()
   b.put(w - term.text_width(size) - 1, 0, w, size, head)
   for row in 0..list_h {

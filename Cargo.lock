@@ -3,13 +3,13 @@
 version = 4
 
 [[package]]
-name = "gitfiend"
+name = "pithy"
+version = "0.1.0"
+source = "git+https://github.com/GitFiend/pithy.git?rev=d6b33235cffa9129a8251ec2f38b3b50262984b3#d6b33235cffa9129a8251ec2f38b3b50262984b3"
+
+[[package]]
+name = "pithygit"
 version = "0.1.0"
 dependencies = [
  "pithy",
 ]
-
-[[package]]
-name = "pithy"
-version = "0.1.0"
-source = "git+https://github.com/GitFiend/pithy.git?rev=d6b33235cffa9129a8251ec2f38b3b50262984b3#d6b33235cffa9129a8251ec2f38b3b50262984b3"

@@ -1,6 +1,6 @@
 // The layout, checked through what it draws.
 
-import "gitfiend/term"
+import "pgit/term"
 
 fn text(g: Graph): Vec[String] {
   var out: Vec[String] = []

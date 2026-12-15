@@ -1,6 +1,6 @@
-import "gitfiend/git"
-import "gitfiend/hl"
-import "gitfiend/term" { Key, KeyEvent, MouseKind }
+import "pgit/git"
+import "pgit/hl"
+import "pgit/term" { Key, KeyEvent, MouseKind }
 
 fn file(path: String, size: i64): git.TreeEntry {
   return git.TreeEntry { kind: git.TreeKind.File, mode: "100644", id: path + "-id", size: size, path: path }

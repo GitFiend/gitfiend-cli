@@ -136,7 +136,7 @@ fn file_diff_args(s: Status, e: Entry): Vec[String] {
   return args
 }
 
-@name("gf_file_stamp") extern fn c_file_stamp(path: cstr): i64
+@name("pgit_file_stamp") extern fn c_file_stamp(path: cstr): i64
 
 // A number for each entry that changes when its file is written to, which
 // the status does not show of a file that was changed already.
@@ -227,7 +227,7 @@ pub fn apply_hunk(repo: String, f: FileDiff, at: i64, unstage: bool): Result[(),
     Option.Some(d) => d
     Option.None => "/tmp"
   }
-  let file = dir + "/gitfiend-" + time.now_ns().str() + ".patch"
+  let file = dir + "/pgit-" + time.now_ns().str() + ".patch"
   match os.write_file(file, hunk_patch(f, at)) {
     Result.Ok(_) => {}
     Result.Err(e) => return Result.Err("cannot write " + file + ": " + e.message)

@@ -2,7 +2,7 @@
 // view. Lines longer than the width wrap, at a space when there is one,
 // and up and down move through the rows as they are drawn.
 
-import "gitfiend/term"
+import "pgit/term"
 
 struct Editor {
   text: String

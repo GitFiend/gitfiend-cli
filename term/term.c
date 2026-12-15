@@ -1,6 +1,6 @@
 // The C side of the `term` package: what needs `struct termios`, `ioctl`
 // or a signal handler. Each function returns plain data and reports
-// a failure as an `errno` code, positive from `gf_term_enter` and negative
+// a failure as an `errno` code, positive from `pgit_term_enter` and negative
 // from the functions that otherwise return a count.
 
 #define _DEFAULT_SOURCE
@@ -35,13 +35,13 @@ static void on_winch(int sig) {
 static const char ENTER_SEQ[] = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h";
 static const char LEAVE_SEQ[] = "\x1b[0m\x1b[?1004l\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l";
 
-int32_t gf_term_write(int32_t fd, const uint8_t *buf, int64_t n);
+int32_t pgit_term_write(int32_t fd, const uint8_t *buf, int64_t n);
 
 // Gives the terminal back as it was. Safe to call more than once, so the
 // program, the exit handler and the trap hook can all call it.
-void gf_term_leave(void) {
+void pgit_term_leave(void) {
   if (!raw_on) return;
-  gf_term_write(STDOUT_FILENO, (const uint8_t *)LEAVE_SEQ, sizeof LEAVE_SEQ - 1);
+  pgit_term_write(STDOUT_FILENO, (const uint8_t *)LEAVE_SEQ, sizeof LEAVE_SEQ - 1);
   tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
   raw_on = false;
 }
@@ -59,7 +59,7 @@ static int nonblocking(int fd) {
 // Puts the terminal in raw mode, with no echo, no line editing, no signals
 // from keys and no output processing, and switches to the alternate screen.
 // Returns 0, or an `errno` code.
-int32_t gf_term_enter(void) {
+int32_t pgit_term_enter(void) {
   if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) return ENOTTY;
   if (resize_pipe[0] < 0) {
     if (pipe(resize_pipe) != 0) return errno;
@@ -83,31 +83,31 @@ int32_t gf_term_enter(void) {
   raw.c_cc[VTIME] = 0;
   if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0) return errno;
   raw_on = true;
-  gf_term_write(STDOUT_FILENO, (const uint8_t *)ENTER_SEQ, sizeof ENTER_SEQ - 1);
+  pgit_term_write(STDOUT_FILENO, (const uint8_t *)ENTER_SEQ, sizeof ENTER_SEQ - 1);
   // An exit or a trap gives the terminal back even if the program does not,
   // and a trap's message is then printed on the normal screen.
   if (!exit_hook) {
-    atexit(gf_term_leave);
-    pithy_on_trap(gf_term_leave);
+    atexit(pgit_term_leave);
+    pithy_on_trap(pgit_term_leave);
     exit_hook = true;
   }
   return 0;
 }
 
-// The read end of the resize pipe, to wait on with `gf_term_poll`.
-int32_t gf_term_resize_fd(void) {
+// The read end of the resize pipe, to wait on with `pgit_term_poll`.
+int32_t pgit_term_resize_fd(void) {
   return resize_pipe[0];
 }
 
 // Reads and discards whatever is waiting on a non-blocking descriptor.
-void gf_term_drain(int32_t fd) {
+void pgit_term_drain(int32_t fd) {
   char buf[64];
   while (read(fd, buf, sizeof buf) > 0) {
   }
 }
 
 // The terminal's size in columns and rows. Returns 0, or an `errno` code.
-int32_t gf_term_size(int32_t *cols, int32_t *rows) {
+int32_t pgit_term_size(int32_t *cols, int32_t *rows) {
   struct winsize ws;
   if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != 0) return errno;
   *cols = ws.ws_col;
@@ -117,7 +117,7 @@ int32_t gf_term_size(int32_t *cols, int32_t *rows) {
 
 // Writes all `n` bytes, waiting while the descriptor is full. Returns 0, or
 // an `errno` code.
-int32_t gf_term_write(int32_t fd, const uint8_t *buf, int64_t n) {
+int32_t pgit_term_write(int32_t fd, const uint8_t *buf, int64_t n) {
   while (n > 0) {
     ssize_t r = write(fd, buf, (size_t)n);
     if (r < 0) {

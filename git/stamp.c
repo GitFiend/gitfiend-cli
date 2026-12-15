@@ -8,7 +8,7 @@
 // A number that changes when the file at `path` is written to, from when it
 // was last changed, its size and its mode, or 0 if there is none. A link is
 // not followed.
-int64_t gf_file_stamp(const char *path) {
+int64_t pgit_file_stamp(const char *path) {
   struct stat s;
   if (lstat(path, &s) != 0) return 0;
 #ifdef __APPLE__

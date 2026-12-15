@@ -21,17 +21,17 @@ fn build() -> Result<(), String> {
   let packages = pithy::load(Path::new("."))?;
   for p in &packages {
     // The directory, so that a file added to the package is seen too.
-    let dir = p.path.strip_prefix("gitfiend/").unwrap_or("main.pithy");
+    let dir = p.path.strip_prefix("pgit/").unwrap_or("main.pithy");
     println!("cargo:rerun-if-changed={dir}");
     if !p.links.is_empty() {
       return Err(format!("{}: cargo/build.rs does not link C libraries yet", p.path));
     }
   }
 
-  let program = pithy::compile("gitfiend", &packages, pithy::Options::default())?;
-  let c = out.join("gitfiend.c");
+  let program = pithy::compile("pgit", &packages, pithy::Options::default())?;
+  let c = out.join("pgit.c");
   fs::write(&c, program.single()).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
-  compile(&c, &out.join("gitfiend.o"))?;
+  compile(&c, &out.join("pgit.o"))?;
   for (i, file) in packages.iter().flat_map(|p| &p.c_files).enumerate() {
     compile(file, &out.join(format!("package{i}.o")))?;
   }

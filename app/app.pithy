@@ -3,9 +3,9 @@
 
 import "os"
 import "time"
-import "gitfiend/git"
-import "gitfiend/graph"
-import "gitfiend/term" {
+import "pgit/git"
+import "pgit/graph"
+import "pgit/term" {
   Color,
   Event,
   Key,
@@ -196,7 +196,7 @@ pub fn run(repo: String): i32 {
   let git_dir = match git.git_dir(repo) {
     Result.Ok(d) => d
     Result.Err(e) => {
-      os.eprint("gitfiend: " + e)
+      os.eprint("pgit: " + e)
       return 1
     }
   }
@@ -204,7 +204,7 @@ pub fn run(repo: String): i32 {
   match git.start_log(repo, MAX_COMMITS) {
     Result.Ok(j) => app.job = Option.Some(j)
     Result.Err(e) => {
-      os.eprint("gitfiend: cannot run git: " + e.message)
+      os.eprint("pgit: cannot run git: " + e.message)
       return 1
     }
   }
@@ -212,7 +212,7 @@ pub fn run(repo: String): i32 {
   var t = match term.open() {
     Result.Ok(t) => t
     Result.Err(e) => {
-      os.eprint("gitfiend: " + e.message)
+      os.eprint("pgit: " + e.message)
       return 1
     }
   }
@@ -657,7 +657,7 @@ fn run_git(mut t: term.Term, mut app: App, args: Vec[String]): bool {
 
 // Leaves what a command wrote on the screen until Enter is pressed.
 fn pause() {
-  os.write_stdout("\nPress Enter to go back to gitfiend.")
+  os.write_stdout("\nPress Enter to go back to pgit.")
   let _ = os.read_line()
 }
 
@@ -1147,7 +1147,7 @@ fn draw(mut b: term.Buffer, mut app: App) {
   b.fill(0, 0, w, 1, bar)
   // On a narrow terminal the branch and what there is to push or pull come
   // first: the repo's path is left out to make room for them, then the count.
-  var x = b.put(1, 0, w, "gitfiend", with_bold(bar))
+  var x = b.put(1, 0, w, "pgit", with_bold(bar))
   let sync: Vec[BarPart] = if app.changes_loaded { branch_sync(app.changes) } else { [] }
   let sync_w = if sync.len > 0 { parts_width(sync) + 2 } else { 0 }
   if x + 2 + term.text_width(app.repo) + sync_w < w {

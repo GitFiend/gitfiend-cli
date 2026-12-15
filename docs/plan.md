@@ -1,4 +1,4 @@
-# GitFiend CLI plan
+# Pithygit plan
 
 Nov 26, 2026
 

@@ -1,18 +1,18 @@
-# Builds gitfiend with Cargo alone, for people without the Pithy compiler:
+# Builds pithygit with Cargo alone, for people without the Pithy compiler:
 # Cargo fetches and builds the compiler, and `cargo/build.rs` runs it.
 
 [package]
-name = "gitfiend"
+name = "pithygit"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.99"
 description = "A terminal git client"
-repository = "https://github.com/GitFiend/gitfiend-cli"
+repository = "https://github.com/GitFiend/pithygit"
 publish = false
 build = "cargo/build.rs"
 
 [[bin]]
-name = "gitfiend"
+name = "pgit"
 path = "cargo/main.rs"
 test = false
 

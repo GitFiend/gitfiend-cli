@@ -2,9 +2,9 @@
 // diff of the one selected, highlighted, or the full message when the
 // first entry, "Message", is selected.
 
-import "gitfiend/git"
-import "gitfiend/hl"
-import "gitfiend/term" { Color, Key, KeyEvent, MouseKind, Style, fg, with_bg, with_bold }
+import "pgit/git"
+import "pgit/hl"
+import "pgit/term" { Color, Key, KeyEvent, MouseKind, Style, fg, with_bg, with_bold }
 
 struct CommitView {
   open: bool

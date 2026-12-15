@@ -25,7 +25,7 @@ pub struct Term {
   pending: Vec[u8]
   events: Vec[Event]
   out: Vec[u8]
-  // A file to write the bytes read to, from `GITFIEND_INPUT_LOG`, to see
+  // A file to write the bytes read to, from `PGIT_INPUT_LOG`, to see
   // what a terminal sends; "" for none.
   log: String
 }
@@ -35,11 +35,11 @@ pub struct Size {
   pub height: i64
 }
 
-@name("gf_term_enter") extern fn c_enter(): i32
-@name("gf_term_leave") extern fn c_leave()
-@name("gf_term_resize_fd") extern fn c_resize_fd(): i32
-@name("gf_term_drain") extern fn c_drain(fd: i32)
-@name("gf_term_size") extern fn c_size(mut cols: i32, mut rows: i32): i32
+@name("pgit_term_enter") extern fn c_enter(): i32
+@name("pgit_term_leave") extern fn c_leave()
+@name("pgit_term_resize_fd") extern fn c_resize_fd(): i32
+@name("pgit_term_drain") extern fn c_drain(fd: i32)
+@name("pgit_term_size") extern fn c_size(mut cols: i32, mut rows: i32): i32
 @name("strerror") extern fn c_strerror(code: i32): ptr[u8]
 
 const STDIN: i32 = 0
@@ -70,7 +70,7 @@ pub fn open(): Result[Term, os.Error] {
       pending: [],
       events: [],
       out: [],
-      log: os.env("GITFIEND_INPUT_LOG").unwrap_or(""),
+      log: os.env("PGIT_INPUT_LOG").unwrap_or(""),
     },
   )
 }

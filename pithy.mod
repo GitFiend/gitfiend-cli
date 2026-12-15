@@ -1,1 +1,1 @@
-module gitfiend
+module pgit
