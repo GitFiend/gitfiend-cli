@@ -172,3 +172,23 @@ fn fails(r: Result[Vec[u8], String]): bool {
     Result.Err(_) => true
   }
 }
+
+@test fn counts_how_far_branches_are_from_a_commit() {
+  let dir = repo()
+  git(dir, ["branch", "same"])
+  git(dir, ["switch", "-q", "-c", "topic"])
+  git(dir, ["commit", "-q", "--allow-empty", "-m", "one"])
+  git(dir, ["commit", "-q", "--allow-empty", "-m", "two"])
+  git(dir, ["switch", "-q", "main"])
+  git(dir, ["commit", "-q", "--allow-empty", "-m", "three"])
+  let Result.Ok(out) = run(dir, distance_args(head_id(dir))) else {
+    assert(false)
+  }
+  let found = parse_distances(out)
+  assert(found.get("refs/heads/main") == Option.Some(Distance { ahead: 0, behind: 0 }))
+  assert(found.get("refs/heads/same") == Option.Some(Distance { ahead: 0, behind: 1 }))
+  assert(found.get("refs/heads/topic") == Option.Some(Distance { ahead: 2, behind: 1 }))
+  git(dir, ["switch", "-q", "--orphan", "empty"])
+  assert_eq(head_id(dir), "")
+  cleanup(dir)
+}

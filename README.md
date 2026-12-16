@@ -62,4 +62,6 @@ Changes made elsewhere show up by themselves, keeping the place on screen: the r
 
 The top bar shows the branch `HEAD` is on and its upstream, with `↑` the commits to push and `↓` the commits to pull, as of the last fetch.
 
+The branches view shows two comparisons. Beside a branch's upstream (`→ origin`) are the commits to push and pull, as in the top bar, or `not pushed` when it has none. The column on the right is against the branch `HEAD` is on: `↑` the commits the branch has that the current one lacks, `↓` those it lacks, and `=` when they are at the same commit. That column needs git 2.41 or later, and is left out without it.
+
 Fetch, pull, push, merge, rebase and commit hand the terminal to git, so passwords, `$EDITOR` and hooks work as they do in a shell.

@@ -434,7 +434,7 @@ fn act(mut app: App, a: Action) {
       } else if app.view.open {
         app.view = closed_view()
       } else if app.branches.open {
-        app.branches = closed_branches()
+        close_branches(mut app.branches)
       }
     }
     Action.Run(args) => app.run_next = args
@@ -448,7 +448,7 @@ fn act(mut app: App, a: Action) {
     }
     Action.Checkout(b, all) => done(mut app, git.checkout(app.repo, b, all), "Switched to " + b.local_name())
     Action.Show(id) => {
-      app.branches = closed_branches()
+      close_branches(mut app.branches)
       show(mut app, id)
     }
     Action.Say(message) => say_error(mut app, message)

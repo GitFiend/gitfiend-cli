@@ -1,0 +1,94 @@
+import "os"
+import "pgit/git"
+import "pgit/term"
+
+fn a_branch(name: String, remote: bool, id: String): git.Branch {
+  return git.Branch {
+    name: name,
+    remote: remote,
+    id: id,
+    upstream: "",
+    ahead: 0,
+    behind: 0,
+    gone: false,
+    head: false,
+    time: 0,
+    subject: "subject",
+  }
+}
+
+fn some_branches(): BranchesView {
+  var main = a_branch("main", false, "1")
+  main.head = true
+  main.upstream = "origin/main"
+  var topic = a_branch("topic", false, "2")
+  topic.upstream = "origin/topic"
+  topic.behind = 7
+  var v = closed_branches()
+  v.branches = [main, topic, a_branch("same", false, "1"), a_branch("origin/main", true, "3")]
+  v.distances = [
+    "refs/heads/main": git.Distance { ahead: 0, behind: 0 },
+    "refs/heads/topic": git.Distance { ahead: 16, behind: 1154 },
+    "refs/heads/same": git.Distance { ahead: 0, behind: 0 },
+    "refs/remotes/origin/main": git.Distance { ahead: 0, behind: 3 },
+  ]
+  branch_rows(mut v)
+  return v
+}
+
+// A row of the list, without the date, which depends on the time now.
+fn drawn(v: BranchesView, i: i64, width: i64): String {
+  var b = term.buffer(width, 1)
+  draw_branch_row(mut b, v, i, 0, distances_width(v))
+  b.fill(width - 5, 0, 5, 1, fg_text())
+  return row_text(b, 0)
+}
+
+fn fg_text(): term.Style {
+  return term.fg(TEXT)
+}
+
+@test fn branches_show_how_far_they_are() {
+  let v = some_branches()
+  assert_eq(drawn(v, 0, 60), " Local (3)                                  vs current")
+  assert_eq(drawn(v, 1, 60), "  ● main → origin  subject")
+  assert_eq(drawn(v, 2, 60), "    topic → origin ↓7  subject               ↑16 ↓1154")
+  assert_eq(drawn(v, 3, 60), "    same not pushed  subject                         =")
+  assert_eq(drawn(v, 5, 60), "    origin/main  subject                            ↓3")
+  // Too narrow for the upstream's name.
+  assert_eq(drawn(v, 2, 32), "    topic ↓7  su ↑16 ↓1154")
+}
+
+@test fn branches_without_distances_have_no_column() {
+  var v = some_branches()
+  v.distances = []
+  assert_eq(drawn(v, 0, 60), " Local (3)")
+  assert_eq(drawn(v, 2, 60), "    topic → origin ↓7  subject")
+}
+
+@test fn an_upstream_of_another_name_is_whole() {
+  var b = a_branch("x", false, "1")
+  b.upstream = "origin/feature/x"
+  assert_eq(upstream_text(b), "→ origin/feature/x")
+}
+
+@test fn distances_are_counted_again_only_after_a_change() {
+  var v = some_branches()
+  v.repo = "/"
+  v.counted = distance_key("1", v.branches)
+  count_distances(mut v)
+  assert(v.count_job == Option.None)
+  v.branches[1].id = "4"
+  count_distances(mut v)
+  assert(v.count_job != Option.None)
+  // What was counted before stays until the new counts are in.
+  assert_eq(v.distances.len, 4)
+  while v.count_job != Option.None {
+    os.poll(branches_fds(v), -1)
+    load_distances(mut v)
+  }
+  // Git failed, as `/` is no repository: no counts, and no second try.
+  assert_eq(v.distances.len, 0)
+  count_distances(mut v)
+  assert(v.count_job == Option.None)
+}

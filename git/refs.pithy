@@ -86,6 +86,50 @@ fn track(mut b: Branch, text: String) {
   }
 }
 
+// How far a branch is from another commit: the commits it has that the
+// other lacks, and those it lacks.
+pub struct Distance {
+  pub ahead: i64
+  pub behind: i64
+}
+
+// The branch's full name, which a local and a remote branch never share.
+pub fn full_name(b: Branch): String {
+  return if b.remote { "refs/remotes/" + b.name } else { "refs/heads/" + b.name }
+}
+
+// The id of the commit `HEAD` is at, or empty when there are no commits.
+pub fn head_id(repo: String): String {
+  let Result.Ok(out) = run(repo, ["rev-parse", "--verify", "--quiet", "HEAD"]) else { return "" }
+  return out.utf8_lossy().trim()
+}
+
+fn distance_args(id: String): Vec[String] {
+  return ["for-each-ref", "--format=%(refname)%1f%(ahead-behind:" + id + ")", "refs/heads", "refs/remotes"]
+}
+
+// Starts counting how far every branch is from the commit `id`, which can
+// take a while with many branches. Git older than 2.41 cannot, and fails.
+pub fn start_distances(repo: String, id: String): Result[Job, os.Error] {
+  return start(repo, distance_args(id))
+}
+
+// What `start_distances`'s job wrote, by the branch's full name.
+pub fn parse_distances(out: Vec[u8]): Map[String, Distance] {
+  var found: Map[String, Distance] = []
+  for line in out.utf8_lossy().split("\n") {
+    let f = line.split("\x1f")
+    if f.len != 2 {
+      continue
+    }
+    let counts = f[1].words()
+    if counts.len == 2 {
+      found[f[0]] = Distance { ahead: int(counts[0]), behind: int(counts[1]) }
+    }
+  }
+  return found
+}
+
 // The name a remote branch has without its remote: `feature` for
 // `origin/feature`.
 pub fn local_name(b: Branch): String {

@@ -20,6 +20,14 @@ struct BranchesView {
   top: i64
   // After a reload, select this branch again if it is still there.
   keep: String
+  // How far each branch is from `HEAD`, by its full name, and the
+  // `distance_key` they were counted for. The old ones stay until new ones
+  // are in. Empty when git cannot count them.
+  distances: Map[String, git.Distance]
+  counted: String
+  // The job counting them again, and what for.
+  count_job: Option[git.Job]
+  counting: String
 }
 
 fn closed_branches(): BranchesView {
@@ -32,6 +40,10 @@ fn closed_branches(): BranchesView {
     selected: 0,
     top: 0,
     keep: "",
+    distances: [],
+    counted: "",
+    count_job: Option.None,
+    counting: "",
   }
 }
 
@@ -58,14 +70,97 @@ fn reload_branches(mut v: BranchesView): String {
 }
 
 fn branches_fds(v: BranchesView): Vec[i32] {
-  return match v.job {
-    Option.Some(j) => j.fds()
-    Option.None => []
+  var fds: Vec[i32] = []
+  if let Option.Some(j) = v.job {
+    fds.append(j.fds())
+  }
+  if let Option.Some(j) = v.count_job {
+    fds.append(j.fds())
+  }
+  return fds
+}
+
+// Closes the view, stopping what it was loading.
+fn close_branches(mut v: BranchesView) {
+  if let Option.Some(j) = v.job {
+    j.cancel()
+  }
+  stop_counting(mut v)
+  v = closed_branches()
+}
+
+fn stop_counting(mut v: BranchesView) {
+  if let Option.Some(j) = v.count_job {
+    j.cancel()
+  }
+  v.count_job = Option.None
+  v.counting = ""
+}
+
+// What the distances depend on: the commits `HEAD` and the branches are at.
+fn distance_key(head: String, branches: Vec[git.Branch]): String {
+  var parts = [head]
+  for b in branches {
+    parts.push(b.full_name() + " " + b.id)
+  }
+  return parts.join("\n")
+}
+
+// Counts how far the branches are from `HEAD`, unless nothing has moved
+// since they were last counted.
+fn count_distances(mut v: BranchesView) {
+  var head = ""
+  for b in v.branches {
+    if b.head {
+      head = b.id
+    }
+  }
+  if head.len == 0 {
+    head = git.head_id(v.repo)
+  }
+  let key = distance_key(head, v.branches)
+  if v.count_job != Option.None && v.counting == key {
+    return
+  }
+  stop_counting(mut v)
+  if v.counted == key {
+    return
+  }
+  if head.len == 0 {
+    v.distances = []
+    v.counted = key
+    return
+  }
+  // An error shows nothing: the list is of use without the distances.
+  if let Result.Ok(j) = git.start_distances(v.repo, head) {
+    v.count_job = Option.Some(j)
+    v.counting = key
+  }
+}
+
+fn load_distances(mut v: BranchesView) {
+  var finished = false
+  if mut Option.Some(j) = v.count_job {
+    j.pump()
+    finished = j.done()
+  }
+  if !finished {
+    return
+  }
+  let Option.Some(j) = v.count_job else { return }
+  v.count_job = Option.None
+  // Kept after a failure too, so as not to try again until something moves.
+  v.counted = v.counting
+  v.counting = ""
+  v.distances = match j.finish() {
+    Result.Ok(out) => git.parse_distances(out)
+    Result.Err(_) => []
   }
 }
 
 // Reads what the job has written. Gives an error to show.
 fn branches_load(mut v: BranchesView): String {
+  load_distances(mut v)
   var finished = false
   if mut Option.Some(j) = v.job {
     j.pump()
@@ -84,6 +179,7 @@ fn branches_load(mut v: BranchesView): String {
       }
       v.branches = git.parse_branches(out)
       branch_rows(mut v)
+      count_distances(mut v)
     }
     Result.Err(message) => return message
   }
@@ -256,12 +352,13 @@ fn draw_branches(mut b: term.Buffer, mut v: BranchesView, s: git.Status) {
   if v.job != Option.None && v.rows.len == 0 {
     b.put(2, 2, w, "Loading…", fg(DIM))
   }
+  let distance_w = distances_width(v)
   for row in 0..list_h {
     let i = v.top + row
     if i >= v.rows.len {
       break
     }
-    draw_branch_row(mut b, v, i, row + 1)
+    draw_branch_row(mut b, v, i, row + 1, distance_w)
   }
   draw_bar(mut b, "", DIM, branches_hints(s))
 }
@@ -278,11 +375,41 @@ fn branches_hints(s: git.Status): Vec[Hint] {
   return remote_hints(s, rest, back("commits"))
 }
 
-fn draw_branch_row(mut b: term.Buffer, v: BranchesView, i: i64, y: i64) {
+// How wide the column of distances from `HEAD` is, or 0 for none.
+fn distances_width(v: BranchesView): i64 {
+  var widest: i64 = 0
+  for b in v.branches {
+    let n = term.text_width(distance_text(v, b))
+    if n > widest {
+      widest = n
+    }
+  }
+  return widest
+}
+
+// How far a branch is from `HEAD`: `↑2 ↓1`, or `=` for a branch at the same
+// commit. Nothing for the branch `HEAD` is on, or when it is not known.
+fn distance_text(v: BranchesView, b: git.Branch): String {
+  if b.head {
+    return ""
+  }
+  let Option.Some(d) = v.distances.get(b.full_name()) else { return "" }
+  return if d.ahead == 0 && d.behind == 0 { "=" } else { arrows(d.ahead, d.behind) }
+}
+
+fn draw_branch_row(mut b: term.Buffer, v: BranchesView, i: i64, y: i64, distance_w: i64) {
   let w = b.width
   let r = v.rows[i]
+  // The date is on the right, then the distances from `HEAD`.
+  let date_x = w - 1 - 4
+  let distance_end = date_x - 1
   if r.branch < 0 {
-    b.put(1, y, w, r.heading, with_bold(fg(DIM)))
+    let x = b.put(1, y, w, r.heading, with_bold(fg(DIM)))
+    let label = if current_branch(v).len > 0 { "vs current" } else { "vs HEAD" }
+    let label_x = distance_end - term.text_width(label)
+    if distance_w > 0 && label_x > x {
+      b.put(label_x, y, distance_end, label, fg(DIM))
+    }
     return
   }
   let br = v.branches[r.branch]
@@ -295,19 +422,42 @@ fn draw_branch_row(mut b: term.Buffer, v: BranchesView, i: i64, y: i64) {
     b.put(2, y, w, "●", with_fg(base, BRANCH))
   }
   let name_style = if br.head { with_bold(with_fg(base, BRANCH)) } else if br.remote { with_fg(base, REMOTE) } else { base }
-  // The date on the right, the subject in what is left.
   let date = ago(br.time)
-  let date_x = w - 1 - 4
   b.put(date_x + 4 - term.text_width(date), y, w, date, with_fg(base, DIM))
-  var x = b.put(4, y, date_x - 1, br.name, name_style)
+  let distance = distance_text(v, br)
+  b.put(distance_end - term.text_width(distance), y, distance_end, distance, if distance == "=" { with_fg(base, DIM) } else { base })
+  // The name, how it stands against its upstream, and the subject share
+  // what is left.
+  let end = if distance_w > 0 { distance_end - distance_w - 1 } else { distance_end }
+  var x = b.put(4, y, end, br.name, name_style)
   let sync = sync_text(br)
+  let upstream = upstream_text(br)
+  // Without room for both, the counts matter more than the name.
+  let both = term.text_width(upstream) + 1 + term.text_width(sync)
+  if upstream.len > 0 && (sync.len == 0 || x + 1 + both <= end) {
+    x = b.put(x + 1, y, end, upstream, with_fg(base, DIM))
+  }
   if sync.len > 0 {
-    x = b.put(x + 1, y, date_x - 1, sync, with_fg(base, if br.gone { ERROR } else { TAG }))
+    x = b.put(x + 1, y, end, sync, with_fg(base, if br.gone { ERROR } else { TAG }))
   }
-  if br.upstream.len > 0 {
-    x = b.put(x + 1, y, date_x - 1, "→ " + br.upstream, with_fg(base, DIM))
+  b.put(x + 2, y, end, br.subject, with_fg(base, DIM))
+}
+
+// The branch a local one tracks: `→ origin` when only the remote's name
+// differs, `→ origin/other` when more does.
+fn upstream_text(b: git.Branch): String {
+  if b.remote {
+    return ""
   }
-  b.put(x + 2, y, date_x - 1, br.subject, with_fg(base, DIM))
+  if b.upstream.len == 0 {
+    return "not pushed"
+  }
+  if let Option.Some(at) = b.upstream.find("/") {
+    if b.upstream[at + 1..] == b.name {
+      return "→ " + b.upstream[..at]
+    }
+  }
+  return "→ " + b.upstream
 }
 
 // How a branch stands against its upstream: `↑2 ↓1`, or `gone`.
@@ -315,12 +465,17 @@ fn sync_text(b: git.Branch): String {
   if b.gone {
     return "gone"
   }
+  return arrows(b.ahead, b.behind)
+}
+
+// `↑2 ↓1`, without a count that is 0.
+fn arrows(ahead: i64, behind: i64): String {
   var parts: Vec[String] = []
-  if b.ahead > 0 {
-    parts.push("↑" + b.ahead.str())
+  if ahead > 0 {
+    parts.push("↑" + ahead.str())
   }
-  if b.behind > 0 {
-    parts.push("↓" + b.behind.str())
+  if behind > 0 {
+    parts.push("↓" + behind.str())
   }
   return parts.join(" ")
 }
