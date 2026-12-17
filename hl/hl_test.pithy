@@ -78,3 +78,10 @@ fn same(got: Vec[String], want: Vec[String]) {
   let l = lang_of("x.go")
   same(show(l, ["func größe() {}"]), ["kw:func fn:größe"])
 }
+
+@test fn wgsl_tokens() {
+  let l = lang_of("shaders/main.wgsl")
+  assert_eq(l.name, "WGSL")
+  same(show(l, ["@group(0) @binding(1) var<uniform> camera: Camera; // it's set once"]), ["fn:group num:0 fn:binding num:1 kw:var kw:uniform ty:Camera com:// it's set once"])
+  same(show(l, ["fn shade(n: vec3<f32>) -> vec4f {", "  return vec4f(normalize(n), 1.0f); /* opaque", "for now */ }"]), ["kw:fn fn:shade kw:vec3 kw:f32 kw:vec4f", "kw:return kw:vec4f fn:normalize num:1.0f com:/* opaque", "com:for now */"])
+}
