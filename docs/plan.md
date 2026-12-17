@@ -21,7 +21,7 @@ gix would need a Rust shim, which tests little of Pithy. The git command line fi
   - `git for-each-ref --format=...` gives every ref.
   - `git log --format=%H%x00%P%x00...` gives the commits and can stream, so the first screen appears before the log finishes.
 - **Parsing NUL-separated bytes** is the kind of code Pithy should be good at.
-- **Actions hand the terminal to git.** For fetch, push, rebase and commit, the TUI suspends, runs `git`, and resumes. Git handles credential prompts, `$EDITOR` and hooks, so nothing like gitfiend3's `credentials.rs` (962 lines) is needed.
+- **Actions hand the terminal to git.** For fetch, push, rebase and commit, the TUI suspends, runs `git`, and resumes. Git handles credential prompts, `$EDITOR` and hooks, so of gitfiend3's `credentials.rs` (962 lines) only the choice of a credential helper is needed, in `git/credentials.pithy`.
 - **Committing part of the changes** writes a patch of each hunk to take and runs `git apply --cached`. As in gitfiend3, every change is in the next commit unless it is left out, and the index is only set to match when committing.
 
 If refresh is too slow on large repositories, bind libgit2 for those queries only. It has callback-free paths for what we need: `git_revwalk` for history, `git_status_list_new` for status, and `git_patch_from_diff` with `git_patch_get_hunk` and `git_patch_get_line_in_hunk` for diffs.

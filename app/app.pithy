@@ -624,6 +624,9 @@ fn load_more(mut app: App) {
 // worked.
 fn run_git(mut t: term.Term, mut app: App, args: Vec[String]): bool {
   var all = ["git"]
+  for a in git.sign_in_args(app.repo, args) {
+    all.push(a)
+  }
   // A commit message is shown by its first line.
   var short = ["git"]
   for a in args {
